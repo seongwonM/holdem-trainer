@@ -39,7 +39,7 @@ python -m http.server 8765
   - 푸시/폴드: 헤즈업 내시 균형 근사(169×169 에쿼티 표 + 가상 플레이), 스택별 최대 푸시 표
   - ICM 계산기 (Malmuth-Harville)
 - **PWA**: 홈 화면에 설치 가능, 오프라인에서도 동작
-- **친구와 플레이** (`online.html` + `server/server.js`): 방 코드/초대 링크, 실시간 대전, 봇 채우기, 재접속, 채팅. 서버 필요 → `npm install && npm start` 또는 Render 배포 ([docs/MULTIPLAYER.md](docs/MULTIPLAYER.md))
+- **친구와 플레이** (`online.html` + `server/server.js`): 방 코드/초대 링크, 실시간 대전, 봇 채우기, 재접속, 채팅, 회원가입·로그인, 내 기록(`profile.html`: 통계·그래프·핸드 리플레이·랭킹). DB는 Neon(Postgres). 서버 필요 → `npm install && npm start` 또는 Render 배포 ([docs/MULTIPLAYER.md](docs/MULTIPLAYER.md))
 
 ## 봇 전략
 

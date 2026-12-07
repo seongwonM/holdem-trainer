@@ -1,6 +1,7 @@
 // node tests/server-test.js — 실시간 서버 통합 테스트 (클라이언트 3명 + 봇 1)
 const WebSocket = require('ws');
-const { server, rooms, wss } = require('../server/server.js');
+const { server, rooms, wss, setDb, flushAll } = require('../server/server.js');
+const DB = require('../server/db.js');
 
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('  ✗ ' + m); } };
@@ -25,21 +26,49 @@ function client(port, name) {
 }
 
 (async () => {
+  const db = await DB.connect({ DB_DIR: ':memory:' });
+  setDb(db);
   await new Promise((r) => server.listen(0, r));
   const port = server.address().port;
-  console.log('▶ 실시간 서버 (포트 ' + port + ')');
+  const base = `http://127.0.0.1:${port}`;
+  const api = async (method, path, body, token) => {
+    const r = await fetch(base + path, { method, headers: Object.assign({ 'content-type': 'application/json' }, token ? { authorization: 'Bearer ' + token } : {}), body: body ? JSON.stringify(body) : undefined });
+    return { status: r.status, body: await r.json() };
+  };
+  console.log('▶ 계정 API');
+  let r = await api('POST', '/api/signup', { username: '철수', password: 'pw1234' });
+  ok(r.status === 200 && r.body.token && r.body.user.username === '철수', '회원가입');
+  let tokA = r.body.token;
+  r = await api('POST', '/api/signup', { username: '철수', password: 'zzzzzz' });
+  ok(r.status === 409, '중복 아이디 거부');
+  r = await api('POST', '/api/signup', { username: 'x', password: '1' });
+  ok(r.status === 400, '형식 검증');
+  r = await api('POST', '/api/login', { username: '철수', password: 'wrong!' });
+  ok(r.status === 401, '틀린 비밀번호 거부');
+  r = await api('POST', '/api/login', { username: '철수', password: 'pw1234' });
+  ok(r.status === 200 && r.body.token !== tokA, '로그인 → 새 세션');
+  tokA = r.body.token;
+  r = await api('GET', '/api/me', null, tokA);
+  ok(r.status === 200 && r.body.user.username === '철수', '/api/me');
+  r = await api('GET', '/api/me', null, 'deadbeef');
+  ok(r.status === 401, '잘못된 토큰 거부');
+  const row = (await db.query('SELECT pass_hash FROM holdem_users')).rows[0];
+  ok(row.pass_hash.startsWith('scrypt$') && !row.pass_hash.includes('pw1234'), '비밀번호는 해시로만 저장');
+  const tokB = (await api('POST', '/api/signup', { username: '영희', password: 'secret1' })).body.token;
 
+  console.log('▶ 실시간 서버 (포트 ' + port + ')');
   const a = client(port, '철수'); await a.open;
-  a.send({ t: 'create', name: '철수' });
+  a.send({ t: 'create', name: '아무거나', auth: tokA });
   await sleep(100);
   ok(a.welcome && a.welcome.code.length === 5, '방 생성');
   const code = a.welcome.code;
   const b = client(port, '영희'), c = client(port, '민수');
   await Promise.all([b.open, c.open]);
-  b.send({ t: 'join', code, name: '영희' });
+  b.send({ t: 'join', code, name: '무시됨', auth: tokB });
   c.send({ t: 'join', code, name: '민수' });
   await sleep(100);
   ok(b.welcome && c.welcome && b.welcome.you !== c.welcome.you, '입장 · 자리 배정');
+  ok(a.state.seats[0].name === '철수' && a.state.seats[0].member && a.state.seats.filter((x) => x && x.member).length === 2, '로그인 사용자는 계정 이름 · 회원 표시');
   b.send({ t: 'join', code: 'ZZZZZ', name: 'x' });
   await sleep(50);
   ok(b.errors.some((e) => e.includes('찾을 수 없')), '없는 방 → 오류');
@@ -110,6 +139,53 @@ function client(port, name) {
   ok(clients.every((cl) => cl.leaks === 0) && a.leaks === 0 && c.leaks === 0, '다른 사람 홀카드 유출 없음');
   ok(a.logs.some((l) => l.startsWith('핸드 #')), '로그 수신');
 
+  console.log('▶ 핸드 기록 · 통계');
+  await sleep(300);
+  r = await api('GET', '/api/stats', null, tokA);
+  ok(r.status === 200 && r.body.hands >= 10, `통계 핸드 수 (${r.body.hands})`);
+  const recent = (await api('GET', '/api/hands?limit=5', null, tokA)).body.hands;
+  ok(recent.length === 5 && recent[0].id > recent[4].id && recent[0].cards.length === 2, '최근 핸드 목록');
+  const one = (await api('GET', '/api/hands/' + recent[0].id, null, tokA)).body;
+  const meP = one.hand.players.find((p) => p.id === one.seat);
+  ok(meP && meP.cards && meP.cards.length === 2 && meP.isHuman, '기록: 내 카드 보임');
+  ok(one.hand.players.every((p) => p.id === one.seat || p.shown || p.cards === null), '기록: 남의 카드는 쇼다운 공개분만');
+  const sumNet = (await db.query('SELECT sum(net) AS s FROM holdem_hand_players WHERE user_id = (SELECT id FROM holdem_users WHERE username = $1)', ['철수'])).rows[0].s;
+  ok(Number(sumNet) === r.body.net, '통계 손익 = 핸드 합계');
+  const guestHand = (await api('GET', '/api/hands/' + recent[0].id, null, tokB)).body;
+  ok(guestHand.hand ? guestHand.seat !== one.seat : true, '다른 사용자는 자기 자리 기준으로만');
+  r = await api('GET', '/api/leaderboard', null, tokA);
+  ok(r.status === 200 && Array.isArray(r.body.rows), '랭킹');
+
+  console.log('▶ 서버 재시작 후 방 복원');
+  {
+    const g = room.game;
+    const handNo = g.handNo, stacks = g.players.map((p) => p.stack + p.total).join();
+    await flushAll();
+    // 재시작 흉내: 메모리의 방과 연결을 모두 버림
+    for (const rr of rooms.values()) if (rr.timer) clearTimeout(rr.timer);
+    rooms.clear();
+    for (const cl of [a, b, clients[2]]) cl.ws.removeAllListeners('close');
+    const a2 = client(port, '철수'); await a2.open;
+    a2.send({ t: 'join', code, token: a.welcome.token });
+    await sleep(400);
+    const rr = rooms.get(code);
+    ok(rr && a2.welcome && a2.welcome.you === a.welcome.you, '같은 코드 · 같은 자리로 복원');
+    ok(rr && rr.game.handNo >= handNo && rr.game.players.map((p) => p.stack + p.total).join() === stacks || rr.game.handNo > handNo, '스택 · 핸드 상태 유지');
+    const a3 = client(port, '철수'); await a3.open;
+    a3.send({ t: 'join', code, auth: tokA });
+    await sleep(200);
+    ok(a3.welcome && a3.welcome.you === a.welcome.you, '로그인 계정으로 다른 기기에서 자리 되찾기');
+    a2.ws.close(); a3.ws.close();
+  }
+
+  console.log('▶ 비밀번호 변경 · 탈퇴');
+  r = await api('POST', '/api/password', { oldPassword: 'pw1234', newPassword: 'newpw99' }, tokA);
+  ok(r.status === 200, '비밀번호 변경');
+  ok((await api('GET', '/api/me', null, tokA)).status === 401, '변경 후 기존 세션 만료');
+  ok((await api('POST', '/api/login', { username: '철수', password: 'newpw99' })).status === 200, '새 비밀번호로 로그인');
+  r = await api('POST', '/api/delete-account', { password: 'secret1' }, tokB);
+  ok(r.status === 200 && (await api('POST', '/api/login', { username: '영희', password: 'secret1' })).status === 401, '탈퇴');
+
   // 채팅 + 퇴장
   a.send({ t: 'chat', text: '안녕 <b>' });
   await sleep(50);
@@ -121,7 +197,7 @@ function client(port, name) {
   b.ws.close();
   await sleep(50);
   console.log(`\n결과: ${pass} 통과, ${fail} 실패`);
-  wss.close(); server.close();
+  wss.close(); server.close(); await db.close();
   for (const r of rooms.values()) if (r.timer) clearTimeout(r.timer);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

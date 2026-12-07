@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>홀덤 트레이너 · 내 기록</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="theme-color" content="#0f1419" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <script src="js/online-config.js"></script>
+  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/profile.css" />
+</head>
+<body class="profile">
+  <header class="topbar">
+    <div class="brand">♠ 내 기록</div>
+    <div class="info" id="who"></div>
+    <div class="top-actions">
+      <a href="online.html" class="btn-link">친구와 플레이</a>
+      <a href="index.html" class="btn-link">혼자 연습</a>
+    </div>
+  </header>
+
+  <main class="pf-main">
+    <section class="pf-card hidden" id="needLogin">
+      <h2>로그인이 필요해요</h2>
+      <p class="muted">온라인 테이블에서 계정으로 플레이한 핸드가 여기에 쌓입니다.</p>
+      <div class="auth-row">
+        <input id="inUser" maxlength="12" placeholder="아이디" autocomplete="username" />
+        <input id="inPw" type="password" maxlength="72" placeholder="비밀번호" autocomplete="current-password" />
+        <div class="row"><button id="btnLogin" class="primary">로그인</button><button id="btnSignup">회원가입</button></div>
+      </div>
+      <p class="err" id="loginErr"></p>
+    </section>
+
+    <div id="content" class="hidden">
+      <section class="pf-card">
+        <h2>요약</h2>
+        <div class="tiles" id="tiles"></div>
+      </section>
+
+      <section class="pf-card">
+        <h2>누적 손익 (BB)</h2>
+        <div class="graph" id="graph"></div>
+      </section>
+
+      <section class="pf-grid">
+        <div class="pf-card">
+          <h2>포지션별</h2>
+          <table class="tbl" id="posTbl"></table>
+        </div>
+        <div class="pf-card">
+          <h2>랭킹 <span class="muted small">(20핸드 이상, 누적 BB)</span></h2>
+          <table class="tbl" id="lbTbl"></table>
+        </div>
+      </section>
+
+      <section class="pf-card">
+        <h2>최근 핸드</h2>
+        <div id="hands" class="hands"></div>
+        <button id="btnMore" class="hidden">더 보기</button>
+      </section>
+
+      <section class="pf-card">
+        <h2>계정</h2>
+        <div class="acct-actions">
+          <details>
+            <summary>비밀번호 변경</summary>
+            <div class="auth-row">
+              <input id="pwOld" type="password" placeholder="현재 비밀번호" autocomplete="current-password" />
+              <input id="pwNew" type="password" maxlength="72" placeholder="새 비밀번호 (6자 이상)" autocomplete="new-password" />
+              <button id="btnPw">변경</button>
+            </div>
+          </details>
+          <details>
+            <summary>회원 탈퇴</summary>
+            <p class="muted small">계정과 모든 핸드 기록이 삭제되며 되돌릴 수 없어요.</p>
+            <div class="auth-row">
+              <input id="delPw" type="password" placeholder="비밀번호 확인" autocomplete="current-password" />
+              <button id="btnDel" class="danger">탈퇴</button>
+            </div>
+          </details>
+          <button id="btnLogout">로그아웃</button>
+        </div>
+        <p class="err" id="acctMsg"></p>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="rpDlg" class="rp-dlg">
+    <div class="rp-head"><b id="rpTitle"></b><button id="rpClose">✕</button></div>
+    <div class="rp-board" id="rpBoard"></div>
+    <div class="rp-pot" id="rpPot"></div>
+    <div class="rp-seats" id="rpSeats"></div>
+    <div class="rp-label" id="rpLabel"></div>
+    <div class="rp-ctrl">
+      <button id="rpFirst">⏮</button><button id="rpPrev">◀</button>
+      <span id="rpPos"></span>
+      <button id="rpNext">▶</button><button id="rpLast">⏭</button>
+      <button id="rpCopy">텍스트 복사</button>
+    </div>
+  </dialog>
+
+  <script src="js/cards.js"></script>
+  <script src="js/evaluator.js"></script>
+  <script src="js/ranges.js"></script>
+  <script src="js/equity.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/strategy.js"></script>
+  <script src="js/review.js"></script>
+  <script src="js/net.js"></script>
+  <script src="js/profile.js"></script>
+</body>
+</html>

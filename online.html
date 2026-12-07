@@ -7,6 +7,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <meta name="theme-color" content="#0f1419" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <script src="js/online-config.js"></script>
   <link rel="stylesheet" href="css/style.css" />
   <link rel="stylesheet" href="css/online.css" />
 </head>
@@ -16,6 +17,7 @@
     <div class="info" id="topInfo"></div>
     <div class="top-actions">
       <span class="conn" id="conn"></span>
+      <a href="profile.html" class="btn-link hidden" id="profileLink">내 기록</a>
       <a href="index.html" class="btn-link">혼자 연습</a>
       <button id="btnLeave" class="hidden">나가기</button>
     </div>
@@ -25,7 +27,19 @@
   <section class="lobby" id="lobby">
     <div class="lobby-card">
       <h2>친구와 같은 테이블에서 플레이</h2>
-      <label>내 이름 <input id="inName" maxlength="12" autocomplete="nickname" placeholder="닉네임" /></label>
+      <div class="acct">
+        <div id="acctIn" class="acct-in hidden">👤 <b id="acctName"></b> 로그인됨 · <a href="profile.html">내 기록</a> <button id="btnLogout" class="small-btn">로그아웃</button></div>
+        <div id="acctOut">
+          <div class="acct-tabs" id="acctTabs"><button data-m="guest" class="on">게스트</button><button data-m="login">로그인</button><button data-m="signup">회원가입</button></div>
+          <label id="nameRow">내 이름 <input id="inName" maxlength="12" autocomplete="nickname" placeholder="닉네임" /></label>
+          <div id="authRow" class="auth-row hidden">
+            <input id="inUser" maxlength="12" placeholder="아이디 (2~12자)" autocomplete="username" />
+            <input id="inPw" type="password" maxlength="72" placeholder="비밀번호 (6자 이상)" autocomplete="current-password" />
+            <button id="btnAuth" class="primary">로그인</button>
+          </div>
+          <p class="muted small">로그인하면 핸드 기록·통계·리플레이가 저장되고, 다른 기기에서도 내 자리를 되찾을 수 있어요.</p>
+        </div>
+      </div>
       <div class="lobby-row">
         <button class="primary" id="btnCreate">방 만들기</button>
       </div>
@@ -144,7 +158,7 @@
   <script src="js/equity.js"></script>
   <script src="js/engine.js"></script>
   <script src="js/strategy.js"></script>
-  <script src="js/online-config.js"></script>
+    <script src="js/net.js"></script>
   <script src="js/online.js"></script>
   <script>if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');</script>
 </body>

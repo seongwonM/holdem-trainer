@@ -1,11 +1,11 @@
 /* 오프라인 캐시: 앱 파일을 미리 저장. 온라인이면 항상 최신 파일(network-first), 오프라인이면 캐시 */
-const VERSION = 'holdem-v2';
+const VERSION = 'holdem-v3';
 const FILES = [
-  './', 'index.html', 'work.html', 'tools.html', 'online.html', 'manifest.webmanifest',
-  'css/style.css', 'css/work.css', 'css/tools.css', 'css/online.css',
+  './', 'index.html', 'work.html', 'tools.html', 'online.html', 'profile.html', 'manifest.webmanifest',
+  'css/style.css', 'css/work.css', 'css/tools.css', 'css/online.css', 'css/profile.css',
   'js/cards.js', 'js/evaluator.js', 'js/ranges.js', 'js/equity.js', 'js/engine.js', 'js/strategy.js',
   'js/guide.js', 'js/review.js', 'js/app.js', 'js/work.js', 'js/tools.js', 'js/data/pf-equity.js',
-  'js/online.js', 'js/online-config.js',
+  'js/online.js', 'js/online-config.js', 'js/net.js', 'js/profile.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-512-maskable.png',
 ];
 self.addEventListener('install', (e) => {

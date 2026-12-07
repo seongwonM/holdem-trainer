@@ -5,6 +5,9 @@
  * - 덱과 홀카드는 서버만 알고, 각 플레이어에게는 game.viewFor(pid) 만 전송
  *
  * 실행: npm install → npm start (PORT 환경변수, 기본 8787)
+ * DB: DATABASE_URL(Postgres, 예: Neon) — 방 상태(재시작 후 이어하기), 계정·세션, 핸드 기록·통계
+ *     없으면 PGlite(로컬 파일 Postgres, server/data/pglite)
+ * HTTP API: /api/signup · login · logout · me · password · delete-account · stats · hands · hands/:id · leaderboard
  */
 'use strict';
 const http = require('http');
@@ -12,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const DB = require('./db');
 
 const ROOT = path.join(__dirname, '..');
 for (const f of ['cards', 'evaluator', 'ranges', 'equity', 'engine', 'strategy']) require(path.join(ROOT, 'js', f + '.js'));
@@ -34,6 +38,7 @@ const server = http.createServer((req, res) => {
   let url;
   try { url = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch (e) { res.writeHead(400); return res.end(); }
   if (url === '/health') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('ok ' + rooms.size); }
+  if (url.startsWith('/api/')) { api(req, res, url).catch((e) => { log('api error', url, e.message); sendJson(res, 500, { error: '서버 오류' }); }); return; }
   if (url === '/') url = '/index.html';
   const file = path.normalize(path.join(ROOT, url));
   if (!file.startsWith(ROOT + path.sep) || BLOCKED.test(url) || !MIME[path.extname(file)]) { res.writeHead(404); return res.end('not found'); }
@@ -43,6 +48,69 @@ const server = http.createServer((req, res) => {
     res.end(data);
   });
 });
+
+/* ───────── DB ───────── */
+let db = null;
+function setDb(repo) { db = repo; log('DB:', repo.kind); }
+const saving = new Map(); // code → { timer, running, again }
+function scheduleSave(room) {
+  if (!db) return;
+  let st = saving.get(room.code);
+  if (!st) saving.set(room.code, (st = { timer: null, running: null, again: false }));
+  if (st.timer) return;
+  st.timer = setTimeout(() => { st.timer = null; flushSave(room); }, 400);
+}
+function flushSave(room) {
+  if (!db) return Promise.resolve();
+  const st = saving.get(room.code) || { timer: null, running: null, again: false };
+  saving.set(room.code, st);
+  if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+  if (st.running) { st.again = true; return st.running; }
+  const data = snapshot(room);
+  st.running = db.saveRoom(room.code, data)
+    .catch((e) => log('저장 실패', room.code, e.message))
+    .then(() => { st.running = null; if (st.again) { st.again = false; return flushSave(room); } });
+  return st.running;
+}
+async function flushAll() { await Promise.all([...rooms.values()].map((r) => flushSave(r))); }
+
+function snapshot(room) {
+  return {
+    v: 1, code: room.code, settings: room.settings, host: room.host, status: room.status, savedAt: Date.now(),
+    seats: room.seats.map((s) => s && { name: s.name, token: s.token, userId: s.userId || null, isBot: s.isBot, profile: s.profile, away: !!s.away, left: !!s.left, misses: s.misses || 0 }),
+    game: room.game ? room.game.serialize({ history: false }) : null,
+    log: room.log.slice(-120), chat: room.chat.slice(-50),
+  };
+}
+function restoreRoom(d) {
+  const room = {
+    code: d.code, settings: Object.assign({}, DEFAULTS, d.settings), seats: d.seats.map((s) => s && Object.assign({}, s, { ws: null })),
+    host: d.host || 0, game: null, log: d.log || [], chat: d.chat || [], timer: null, deadline: null, nextAt: null,
+    status: d.status || '', lastActive: Date.now(), graceUntil: Date.now() + 3 * 60 * 1000, resumed: true,
+  };
+  if (d.game) {
+    room.game = H.Game.restore(d.game);
+    room.game.on((ev) => onEvent(room, ev));
+  }
+  rooms.set(room.code, room);
+  return room;
+}
+// 메모리에 없는 방 → 저장소에서 불러오기 (동시 요청은 하나로)
+const loading = new Map();
+function loadRoom(code) {
+  if (rooms.has(code)) return Promise.resolve(rooms.get(code));
+  if (!loading.has(code)) {
+    if (!db) return Promise.resolve(null);
+    loading.set(code, db.loadRoom(code).then((d) => {
+      if (!d || rooms.has(code)) return rooms.get(code) || null;
+      const room = restoreRoom(d);
+      log('복원', code, room.game ? `핸드 #${room.game.handNo}` : '대기실');
+      addLog(room, '↻ 서버 재시작 후 방을 복원했습니다', 'log-note');
+      return room;
+    }).catch((e) => { log('불러오기 실패', code, e.message); return null; }).finally(() => loading.delete(code)));
+  }
+  return loading.get(code);
+}
 
 /* ───────── 방 ───────── */
 const rooms = new Map();
@@ -78,9 +146,10 @@ function addLog(room, text, cls) {
 function send(ws, msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
 
 function publicSeats(room) {
-  return room.seats.map((s) => s && { name: s.name, isBot: s.isBot, profile: s.profile, connected: s.isBot || !!s.ws, away: !!s.away, left: !!s.left });
+  return room.seats.map((s) => s && { name: s.name, isBot: s.isBot, profile: s.profile, member: !!s.userId, connected: s.isBot || !!s.ws, away: !!s.away, left: !!s.left });
 }
 function broadcast(room) {
+  scheduleSave(room);
   const g = room.game;
   const base = {
     t: 'state', code: room.code, host: room.host, settings: room.settings, seats: publicSeats(room), status: room.status,
@@ -148,12 +217,24 @@ function onEvent(room, ev) {
     case 'handEnd':
       for (const p of g.players) if (p.shown) addLog(room, `${p.name}: ${cs(p.cards)} — ${p.handName}`);
       for (const pot of ev.result.pots) addLog(room, `🏆 ${pot.winners.map((id) => g.players[id].name).join(', ')} ${fmt(pot.amount)}${pot.handName ? ' (' + pot.handName + ')' : ''}`, 'log-win');
+      recordHand(room);
       break;
     case 'level': addLog(room, `⬆ 블라인드 ${fmt(ev.sb)}/${fmt(ev.bb)}`, 'log-win'); break;
     case 'eliminated': addLog(room, `${ev.player.name} 탈락${ev.place ? ` (${ev.place}위)` : ''}`, 'log-bad'); break;
     case 'rebuy': addLog(room, `${ev.player.name} 리바이`, 'log-note'); break;
     case 'gameOver': addLog(room, `🏁 우승: ${ev.winner.name}`, 'log-win'); break;
   }
+}
+
+// 로그인한 참가자가 있는 핸드는 DB에 기록
+function recordHand(room) {
+  const g = room.game;
+  const hist = g.history[g.history.length - 1];
+  if (!db || !hist || hist.handNo !== g.handNo) return;
+  const players = [];
+  for (const hp of hist.players) { const s = room.seats[hp.id]; if (s && s.userId) players.push({ userId: s.userId, pid: hp.id }); }
+  if (!players.length) return;
+  db.recordHand(room.code, hist, players).catch((e) => log('핸드 기록 실패', room.code, e.message));
 }
 
 function clearTimer(room) { if (room.timer) clearTimeout(room.timer); room.timer = null; room.deadline = null; room.nextAt = null; }
@@ -193,11 +274,13 @@ function advance(room) {
       safeAct(room, pid, d.type, d.amount);
     }, room.settings.botDelay);
   } else {
-    const ms = s.left ? 300 : s.away ? 2500 : !s.ws ? Math.min(15000, room.settings.actionTime * 1000) : room.settings.actionTime * 1000;
+    // 서버 복원 직후에는 다들 다시 접속할 시간을 줌
+    const grace = room.graceUntil && room.graceUntil > Date.now();
+    const ms = s.left ? 300 : s.away ? 2500 : !s.ws && !grace ? Math.min(15000, room.settings.actionTime * 1000) : room.settings.actionTime * 1000;
     room.deadline = Date.now() + ms;
     room.timer = setTimeout(() => {
       room.timer = null;
-      if (!s.left && !s.away) {
+      if (!s.left && !s.away && !(room.graceUntil > Date.now() && !s.ws)) {
         s.misses = (s.misses || 0) + 1;
         if (s.misses >= 2) { s.away = true; addLog(room, `${s.name} 자리 비움 (자동 체크/폴드)`, 'log-note'); }
         else addLog(room, `${s.name} 시간 초과`, 'log-note');
@@ -241,12 +324,12 @@ function handle(ws, msg) {
   if (t === 'ping') return send(ws, { t: 'pong' });
 
   if (t === 'create') {
-    const name = cleanName(msg.name);
+    const name = msg.user ? msg.user.username : cleanName(msg.name);
     if (!name) return send(ws, { t: 'error', message: '이름을 입력하세요' });
     detach(ws);
     const room = createRoom();
     const tk = token();
-    room.seats[0] = { name, token: tk, isBot: false, ws };
+    room.seats[0] = { name, token: tk, userId: msg.user ? msg.user.id : null, isBot: false, ws };
     room.host = 0;
     ws.room = room;
     send(ws, { t: 'welcome', code: room.code, token: tk, you: 0 });
@@ -259,19 +342,22 @@ function handle(ws, msg) {
 
   if (t === 'join') {
     const room = rooms.get(String(msg.code || '').toUpperCase().trim());
-    if (!room) return send(ws, { t: 'error', message: '방을 찾을 수 없습니다 (서버가 재시작되면 방이 사라집니다)', fatal: true });
-    const name = cleanName(msg.name);
+    if (!room) return send(ws, { t: 'error', message: '방을 찾을 수 없습니다 (7일 동안 안 쓴 방은 삭제돼요)', fatal: true });
+    const user = msg.user || null;
+    const name = user ? user.username : cleanName(msg.name);
     let pid = msg.token ? room.seats.findIndex((s) => s && s.token === msg.token) : -1;
-    // 같은 이름의 끊긴 자리 되찾기
-    if (pid < 0 && name) pid = room.seats.findIndex((s) => s && !s.isBot && !s.ws && s.name === name);
+    // 로그인 사용자: 내 계정 자리 되찾기 (다른 기기에서도)
+    if (pid < 0 && user) pid = room.seats.findIndex((s) => s && s.userId === user.id);
+    // 게스트: 같은 이름의 끊긴 게스트 자리 되찾기
+    if (pid < 0 && name && !user) pid = room.seats.findIndex((s) => s && !s.isBot && !s.ws && !s.userId && s.name === name);
     let rejoin = pid >= 0;
     if (!rejoin) {
       if (!name) return send(ws, { t: 'error', message: '이름을 입력하세요' });
-      if (room.seats.some((s) => s && s.name === name)) return send(ws, { t: 'error', message: '같은 이름이 이미 있습니다' });
+      if (room.seats.some((s) => s && s.name === name)) return send(ws, { t: 'error', message: user ? '같은 이름의 게스트가 이미 앉아 있습니다' : '같은 이름이 이미 있습니다' });
       if (room.game && room.settings.mode === 'tournament' && room.game.handNo > 0) return send(ws, { t: 'error', message: '토너먼트 진행 중에는 입장할 수 없습니다' });
       pid = room.seats.findIndex((s) => !s);
       if (pid < 0) return send(ws, { t: 'error', message: '자리가 꽉 찼습니다 (최대 9명)' });
-      room.seats[pid] = { name, token: token(), isBot: false };
+      room.seats[pid] = { name, token: token(), userId: user ? user.id : null, isBot: false };
       if (room.game) activateSeat(room, pid);
     }
     const s = room.seats[pid];
@@ -283,6 +369,7 @@ function handle(ws, msg) {
     for (const l of room.log.slice(-120)) send(ws, { t: 'log', line: l });
     for (const c of room.chat.slice(-30)) send(ws, { t: 'chat', from: c.from, text: c.text });
     addLog(room, rejoin ? `${s.name} 재접속` : `${s.name} 입장${room.game ? ' (다음 핸드부터 참여)' : ''}`, 'log-note');
+    if (room.resumed) { room.resumed = false; if (room.game && !room.game.gameOver) { if (room.game.handOver) nextHand(room); else advance(room); return; } }
     if (room.game && room.status && room.game.seated().length >= 2 && !room.timer && room.game.handOver && !room.game.gameOver) nextHand(room);
     else broadcast(room);
     return;
@@ -416,6 +503,106 @@ function detach(ws) {
   ws.room = null;
 }
 
+/* ───────── HTTP API (계정 · 기록) ─────────
+ * 인증: Authorization: Bearer <토큰> (쿠키를 안 써서 GitHub Pages 등 다른 주소에서도 동작) */
+function sendJson(res, code, obj) {
+  res.writeHead(code, {
+    'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
+    'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization', 'access-control-allow-methods': 'GET, POST, OPTIONS',
+  });
+  res.end(JSON.stringify(obj));
+}
+function readJson(req) {
+  return new Promise((resolve) => {
+    let size = 0, body = '';
+    req.on('data', (c) => { size += c.length; if (size > 8192) { req.destroy(); resolve(null); } else body += c; });
+    req.on('end', () => { try { resolve(body ? JSON.parse(body) : {}); } catch (e) { resolve(null); } });
+    req.on('error', () => resolve(null));
+  });
+}
+const clientIp = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '?';
+// 간단한 시도 횟수 제한 (메모리)
+const limits = new Map();
+function limited(key, max, windowMs) {
+  const now = Date.now();
+  let e = limits.get(key);
+  if (!e || e.reset < now) limits.set(key, (e = { n: 0, reset: now + windowMs }));
+  e.n++;
+  if (limits.size > 5000) for (const [k, v] of limits) if (v.reset < now) limits.delete(k);
+  return e.n > max;
+}
+const USER_RE = /^[A-Za-z0-9_가-힣]{2,12}$/;
+const pwOk = (p) => typeof p === 'string' && p.length >= 6 && p.length <= 72;
+
+async function api(req, res, url) {
+  if (req.method === 'OPTIONS') return sendJson(res, 204, {});
+  if (!db) return sendJson(res, 503, { error: 'DB가 준비되지 않았습니다' });
+  const ip = clientIp(req);
+  const body = req.method === 'POST' ? await readJson(req) : {};
+  if (body === null) return sendJson(res, 400, { error: '잘못된 요청' });
+  const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const auth = async () => (bearer ? db.userBySession(bearer) : null);
+  const route = req.method + ' ' + url;
+
+  if (route === 'POST /api/signup') {
+    if (limited('signup:' + ip, 5, 3600e3)) return sendJson(res, 429, { error: '잠시 후 다시 시도하세요' });
+    const username = String(body.username || '').trim(), password = body.password;
+    if (!USER_RE.test(username)) return sendJson(res, 400, { error: '아이디는 2~12자 (한글·영문·숫자·_)' });
+    if (!pwOk(password)) return sendJson(res, 400, { error: '비밀번호는 6자 이상' });
+    const r = await db.createUser(username, password);
+    if (r.error) return sendJson(res, 409, { error: r.error });
+    const token = await db.createSession(r.user.id);
+    log('signup', username);
+    return sendJson(res, 200, { token, user: r.user });
+  }
+  if (route === 'POST /api/login') {
+    const username = String(body.username || '').trim();
+    if (limited('login:' + ip, 30, 600e3) || limited('login:' + username.toLowerCase(), 10, 600e3)) return sendJson(res, 429, { error: '로그인 시도가 너무 많습니다. 10분 후 다시 시도하세요' });
+    if (!username || typeof body.password !== 'string') return sendJson(res, 400, { error: '아이디와 비밀번호를 입력하세요' });
+    const user = await db.verifyUser(username, body.password);
+    if (!user) return sendJson(res, 401, { error: '아이디 또는 비밀번호가 맞지 않습니다' });
+    const token = await db.createSession(user.id);
+    return sendJson(res, 200, { token, user });
+  }
+  if (route === 'POST /api/logout') { if (bearer) await db.deleteSession(bearer); return sendJson(res, 200, { ok: true }); }
+
+  const user = await auth();
+  if (!user) return sendJson(res, 401, { error: '로그인이 필요합니다' });
+  if (route === 'GET /api/me') return sendJson(res, 200, { user });
+  if (route === 'POST /api/password') {
+    if (limited('pw:' + user.id, 10, 600e3)) return sendJson(res, 429, { error: '잠시 후 다시 시도하세요' });
+    if (!pwOk(body.newPassword)) return sendJson(res, 400, { error: '새 비밀번호는 6자 이상' });
+    if (!(await db.changePassword(user.id, String(body.oldPassword || ''), body.newPassword))) return sendJson(res, 401, { error: '현재 비밀번호가 맞지 않습니다' });
+    const token = await db.createSession(user.id);
+    return sendJson(res, 200, { token, user });
+  }
+  if (route === 'POST /api/delete-account') {
+    if (limited('del:' + user.id, 5, 600e3)) return sendJson(res, 429, { error: '잠시 후 다시 시도하세요' });
+    if (!(await db.verifyUser(user.username, String(body.password || '')))) return sendJson(res, 401, { error: '비밀번호가 맞지 않습니다' });
+    await db.deleteUser(user.id);
+    for (const room of rooms.values()) for (const s of room.seats) if (s && s.userId === user.id) s.userId = null;
+    log('delete account', user.username);
+    return sendJson(res, 200, { ok: true });
+  }
+  if (route === 'GET /api/stats') return sendJson(res, 200, await db.stats(user.id));
+  if (req.method === 'GET' && url === '/api/hands') {
+    const qs = new URL(req.url, 'http://x').searchParams;
+    const limit = num(qs.get('limit'), 1, 100, 30), before = qs.get('before') ? num(qs.get('before'), 1, Number.MAX_SAFE_INTEGER, null) : null;
+    return sendJson(res, 200, { hands: await db.history(user.id, limit, before) });
+  }
+  const m = url.match(/^\/api\/hands\/(\d{1,15})$/);
+  if (req.method === 'GET' && m) {
+    const h = await db.hand(user.id, Number(m[1]));
+    if (!h) return sendJson(res, 404, { error: '기록이 없습니다' });
+    // 내 카드와 쇼다운에서 공개된 카드만
+    const d = h.data;
+    d.players = d.players.map((p) => Object.assign({}, p, { cards: p.id === h.seat || p.shown ? p.cards : null, isHuman: p.id === h.seat }));
+    return sendJson(res, 200, { id: h.id, room: h.room, at: h.at, seat: h.seat, hand: d });
+  }
+  if (route === 'GET /api/leaderboard') return sendJson(res, 200, { rows: await db.leaderboard(20) });
+  return sendJson(res, 404, { error: '없는 API' });
+}
+
 /* ───────── WebSocket ───────── */
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
 wss.on('connection', (ws) => {
@@ -425,7 +612,20 @@ wss.on('connection', (ws) => {
     ws.alive = true;
     let msg;
     try { msg = JSON.parse(data); } catch (e) { return; }
-    try { handle(ws, msg); } catch (e) { log('handle error', e); send(ws, { t: 'error', message: '서버 오류: ' + e.message }); }
+    if (!msg || typeof msg !== 'object') return;
+    const run = () => { try { handle(ws, msg); } catch (e) { log('handle error', e); send(ws, { t: 'error', message: '서버 오류: ' + e.message }); } };
+    if (msg.t !== 'join' && msg.t !== 'create') return run();
+    // 입장/생성은 비동기 준비: 로그인 토큰 확인 + 메모리에 없는 방은 DB에서 복원
+    (async () => {
+      msg.user = null;
+      if (msg.auth && db) {
+        msg.user = await db.userBySession(String(msg.auth)).catch(() => null);
+        if (!msg.user) return send(ws, { t: 'error', message: '로그인이 만료되었습니다. 다시 로그인하세요', authExpired: true });
+      }
+      const code = msg.t === 'join' && String(msg.code || '').toUpperCase().trim();
+      if (code && !rooms.has(code)) await loadRoom(code);
+      run();
+    })();
   });
   ws.on('close', () => detach(ws));
 });
@@ -441,12 +641,34 @@ setInterval(() => {
     if (!humans(room).some((s) => s.ws) && now - room.lastActive > 30 * 60 * 1000) {
       clearTimer(room);
       rooms.delete(code);
-      log('room expired', code);
+      if (!room.seats.some(Boolean)) { if (db) db.removeRoom(code).catch(() => {}); }
+      else flushSave(room); // 메모리에서만 내림 — 저장소에 남아 있어 코드로 다시 열 수 있음
+      log('room unloaded', code);
     }
   }
 }, 30000).unref();
 
-if (require.main === module) {
-  server.listen(PORT, () => log(`홀덤 서버 http://localhost:${PORT}  (온라인: /online.html)`));
+// 오래된 방 정리 (7일 이상 안 쓴 방)
+const cleanup = () => db && db.cleanup(7).then((n) => n && log('오래된 방·세션 정리', n)).catch((e) => log('정리 실패', e.message));
+setInterval(cleanup, 6 * 3600 * 1000).unref();
+
+// 종료 신호(배포·슬립) → 저장 마저 하고 종료
+let stopping = false;
+async function shutdown(sig) {
+  if (stopping) return;
+  stopping = true;
+  log(sig, '— 방 상태 저장 후 종료');
+  try { await flushAll(); if (db) await db.close(); } catch (e) { log('종료 중 오류', e.message); }
+  process.exit(0);
 }
-module.exports = { server, rooms, wss };
+
+if (require.main === module) {
+  DB.connect().then((repo) => {
+    setDb(repo);
+    cleanup();
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
+    server.listen(PORT, () => log(`홀덤 서버 http://localhost:${PORT}  (온라인: /online.html)`));
+  }).catch((e) => { console.error('DB 연결 실패:', e.message); process.exit(1); });
+}
+module.exports = { server, rooms, wss, setDb, flushAll, restoreRoom, loadRoom, snapshot };

@@ -7,3 +7,7 @@ services:
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /health
+    envVars:
+      # Neon 연결 문자열 (대시보드 Environment 에서 입력). 비워 두면 기록이 서버 재시작 때 사라짐
+      - key: DATABASE_URL
+        sync: false

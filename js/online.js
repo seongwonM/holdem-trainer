@@ -8,18 +8,13 @@
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const fmt = (x) => (x == null ? '' : Math.round(x).toLocaleString());
   const NAME_KEY = 'holdemOnline.name', SERVER_KEY = 'holdemOnline.server';
+  let account = null; // 로그인 사용자 { id, username }
   const STREET_KO = { preflop: '프리플랍', flop: '플랍', turn: '턴', river: '리버', showdown: '쇼다운' };
 
-  /* ───────── 서버 주소 ───────── */
-  function serverBase() {
-    const q = new URLSearchParams(location.search).get('server');
-    if (q) localStorage.setItem(SERVER_KEY, q);
-    const saved = localStorage.getItem(SERVER_KEY);
-    if (saved) return saved.replace(/\/+$/, '');
-    if (window.HOLDEM_SERVER) return window.HOLDEM_SERVER.replace(/\/+$/, '');
-    if (/^https?:$/.test(location.protocol) && !/github\.io$/.test(location.hostname)) return location.origin;
-    return '';
-  }
+  /* ───────── 서버 주소 · 계정 (js/net.js) ───────── */
+  const Net = window.HoldemNet;
+  const serverBase = Net.serverBase;
+  const authToken = () => { const a = Net.getAuth(); return a ? a.token : undefined; };
   const wsUrl = (base) => base.replace(/^http/, 'ws') + '/ws';
 
   /* ───────── 상태 ───────── */
@@ -38,7 +33,7 @@
       retry = 0;
       setConn('● 연결됨', 'good');
       lobbyErr('');
-      if (code) send({ t: 'join', code, token: sessionStorage.getItem(tokenKey) || undefined, name: $('inName').value.trim() });
+      if (code) send({ t: 'join', code, token: sessionStorage.getItem(tokenKey) || undefined, name: $('inName').value.trim(), auth: authToken() });
       else {
         const room = new URLSearchParams(location.search).get('room');
         if (room) $('inCode').value = room.toUpperCase();
@@ -75,6 +70,7 @@
       case 'log': logLine(m.line); break;
       case 'chat': chatLine(m.from, m.text); break;
       case 'error':
+        if (m.authExpired) { Net.setAuth(null); account = null; renderAccount(); }
         if (!joined || m.fatal) {
           lobbyErr(m.message);
           if (m.fatal) { code = null; joined = false; showLobby(); }
@@ -181,7 +177,7 @@
     }
     $('hostNote').textContent = isHost() ? '(방장)' : '(방장만 변경 가능)';
     $('lobbySeats').innerHTML = st.seats.map((s, i) => s ? `<div class="lseat ${i === me ? 'me' : ''}">
-      <span>${i === st.host ? '👑 ' : ''}${esc(s.name)} ${profBadge(s)}</span><span class="muted small">${seatState(s)}</span>
+      <span>${i === st.host ? '👑 ' : ''}${esc(s.name)}${s.member ? '<span class="member" title="회원">✓</span>' : ''} ${profBadge(s)}</span><span class="muted small">${seatState(s)}</span>
       ${isHost() && i !== me ? `<button class="small-btn" data-kick="${i}">내보내기</button>` : ''}</div>` : '').join('');
     const n = st.seats.filter(Boolean).length;
     $('waitNote').textContent = st.status || (isHost() ? (n < 2 ? '친구를 초대하거나 봇을 추가하세요 (2명 이상)' : `${n}명 준비됨`) : '방장이 시작하기를 기다리는 중…');
@@ -193,7 +189,7 @@
     $('peopleList').innerHTML = st.seats.map((s, i) => {
       if (!s) return '';
       const p = v && v.players[i];
-      return `<div class="lseat ${i === me ? 'me' : ''}"><span>${i === st.host ? '👑 ' : ''}${esc(s.name)} ${profBadge(s)}</span>
+      return `<div class="lseat ${i === me ? 'me' : ''}"><span>${i === st.host ? '👑 ' : ''}${esc(s.name)}${s.member ? '<span class="member" title="회원">✓</span>' : ''} ${profBadge(s)}</span>
         <span class="muted small">${p && !p.out ? fmt(p.stack) + ' · ' : ''}${seatState(s)}</span>
         ${isHost() && i !== me ? `<button class="small-btn" data-kick="${i}">내보내기</button>` : ''}</div>`;
     }).join('');
@@ -375,19 +371,20 @@
 
   $('inName').value = localStorage.getItem(NAME_KEY) || '';
   const nameOk = () => {
+    if (account) return account.username;
     const n = $('inName').value.trim();
     if (!n) { lobbyErr('이름을 입력하세요'); $('inName').focus(); return null; }
     localStorage.setItem(NAME_KEY, n);
     return n;
   };
-  $('btnCreate').onclick = () => { const n = nameOk(); if (n) send({ t: 'create', name: n }); };
+  $('btnCreate').onclick = () => { const n = nameOk(); if (n) send({ t: 'create', name: n, auth: authToken() }); };
   const join = () => {
     const n = nameOk();
     const c = $('inCode').value.trim().toUpperCase();
     if (!n) return;
     if (c.length !== 5) { lobbyErr('코드 5자리를 입력하세요'); return; }
     code = c; tokenKey = 'holdemOnline.token.' + c;
-    send({ t: 'join', code: c, name: n, token: sessionStorage.getItem(tokenKey) || undefined });
+    send({ t: 'join', code: c, name: n, token: sessionStorage.getItem(tokenKey) || undefined, auth: authToken() });
     code = null; // welcome 받을 때 확정
   };
   $('btnJoin').onclick = join;
@@ -402,8 +399,9 @@
   $('inServer').value = localStorage.getItem(SERVER_KEY) || window.HOLDEM_SERVER || '';
   $('btnServer').onclick = () => {
     const v = $('inServer').value.trim();
-    if (v) localStorage.setItem(SERVER_KEY, v); else localStorage.removeItem(SERVER_KEY);
+    Net.setServer(v);
     base = serverBase();
+    initAccount();
     if (ws) { ws.onclose = null; ws.close(); }
     retry = 0;
     connect();
@@ -466,5 +464,41 @@
     if (tok) { code = roomQ.toUpperCase(); tokenKey = 'holdemOnline.token.' + code; } // 새로고침 → 같은 자리로 자동 재접속
     else setTimeout(() => ($('inName').value ? $('btnJoin') : $('inName')).focus(), 0);
   }
+  /* ───────── 계정 ───────── */
+  let acctMode = 'guest';
+  function renderAccount() {
+    $('acctIn').classList.toggle('hidden', !account);
+    $('acctOut').classList.toggle('hidden', !!account);
+    if (account) $('acctName').textContent = account.username;
+    document.querySelectorAll('#acctTabs button').forEach((b) => b.classList.toggle('on', b.dataset.m === acctMode));
+    $('nameRow').classList.toggle('hidden', acctMode !== 'guest');
+    $('authRow').classList.toggle('hidden', acctMode === 'guest');
+    $('btnAuth').textContent = acctMode === 'signup' ? '가입하고 로그인' : '로그인';
+    $('inPw').autocomplete = acctMode === 'signup' ? 'new-password' : 'current-password';
+    $('profileLink').classList.toggle('hidden', !account);
+  }
+  async function initAccount() {
+    const a = Net.getAuth();
+    account = a ? a.user : null;
+    renderAccount();
+    if (a && serverBase()) { account = await Net.me(); renderAccount(); }
+  }
+  $('acctTabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { acctMode = b.dataset.m; lobbyErr(''); renderAccount(); (acctMode === 'guest' ? $('inName') : $('inUser')).focus(); } };
+  async function doAuth() {
+    const u = $('inUser').value.trim(), pw = $('inPw').value;
+    if (!u || !pw) { lobbyErr('아이디와 비밀번호를 입력하세요'); return; }
+    $('btnAuth').disabled = true;
+    try {
+      account = acctMode === 'signup' ? await Net.signup(u, pw) : await Net.login(u, pw);
+      $('inPw').value = '';
+      lobbyErr('');
+      renderAccount();
+    } catch (e) { lobbyErr(e.message); }
+    $('btnAuth').disabled = false;
+  }
+  $('btnAuth').onclick = doAuth;
+  $('inPw').onkeydown = (e) => { if (e.key === 'Enter') doAuth(); };
+  $('btnLogout').onclick = async () => { await Net.logout(); account = null; acctMode = 'guest'; renderAccount(); };
+  initAccount();
   connect();
 })();
