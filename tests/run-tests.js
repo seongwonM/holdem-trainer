@@ -1,6 +1,6 @@
 // node tests/run-tests.js
 const path = require('path');
-const files = ['cards', 'evaluator', 'ranges', 'equity', 'engine', 'strategy', 'guide'];
+const files = ['cards', 'evaluator', 'ranges', 'equity', 'engine', 'strategy', 'guide', 'review'];
 for (const f of files) require(path.join(__dirname, '..', 'js', f + '.js'));
 const H = globalThis.Holdem;
 const { parseCard } = H.Cards;
@@ -131,6 +131,82 @@ console.log('▶ 규칙 시나리오');
   while (g.runoutPending) g.dealNextStreet();
   ok(g.handOver && g.players[0].stack + g.players[1].stack === 1300, `언콜드 반환 후 칩 보존 (${g.players[0].stack}+${g.players[1].stack}, over=${g.handOver}, street=${g.street})`);
   ok(g.players[0].stack >= 700, 'A는 최소 700 돌려받음');
+}
+
+console.log('▶ 카드 지정 · 직렬화 · 플레이어별 뷰');
+{
+  const mk = () => new H.Game({ players: ['A', 'B', 'C', 'D'].map((n) => ({ name: n, stack: 1000 })), sb: 5, bb: 10, autoRebuy: false });
+  const g = mk();
+  g.startHand({ button: 2, holes: { 0: hand('As Ah'), 3: hand('Kd Kc') }, board: hand('2c 7d 9s Jh') });
+  ok(g.button === 2, '버튼 지정');
+  ok(g.players[0].cards.join() === hand('As Ah').join() && g.players[3].cards.join() === hand('Kd Kc').join(), '홀카드 지정');
+  const all = g.players.flatMap((p) => p.cards);
+  ok(new Set(all).size === all.length, '지정 카드 중복 없음');
+  // 직렬화 → 복원 후 같은 진행
+  const snap = g.serialize();
+  const g2 = H.Game.restore(snap);
+  ok(g2.toAct === g.toAct && g2.pot() === g.pot() && g2.players[1].cards.join() === g.players[1].cards.join(), '복원 상태 동일');
+  for (const gg of [g, g2]) {
+    let guard = 0;
+    while (!gg.handOver && guard++ < 50) {
+      if (gg.runoutPending) { gg.dealNextStreet(); continue; }
+      const L = gg.legal(gg.players[gg.toAct]);
+      gg.act(gg.toAct, L.canCheck ? 'check' : 'call');
+    }
+  }
+  ok(g.board.join() === g2.board.join() && g.board.slice(0, 4).join() === hand('2c 7d 9s Jh').join(), '보드 지정 + 복원 후 동일 런아웃');
+  ok(g.players.map((p) => p.stack).join() === g2.players.map((p) => p.stack).join(), '복원 후 결과 동일');
+  ok(new Set(g.board.concat(g.players.flatMap((p) => p.cards))).size === 5 + 8, '보드·홀카드 중복 없음');
+  const g3 = mk();
+  g3.startHand();
+  const v = g3.viewFor(1);
+  ok(v.players[1].cards.every((c) => c != null) && v.players[0].cards.every((c) => c === null), '뷰: 내 카드만 보임');
+  ok(!('deck' in v) && JSON.stringify(v).indexOf('reserved') < 0, '뷰: 덱 정보 없음');
+  ok(g3.buttonFor(0, 'BB') != null && (() => { const b = g3.buttonFor(0, 'BB'); const t = mk(); t.startHand({ button: b }); return t.players[0].posLabel === 'BB'; })(), '원하는 포지션으로 버튼 계산');
+}
+
+console.log('▶ 리플레이 · 결정 평가 · 내보내기');
+{
+  const Rv = H.Review;
+  const g = new H.Game({ players: ['나', 'B', 'C', 'D', 'E', 'F'].map((n, i) => ({ name: n, stack: 10000, isHuman: i === 0 })), sb: 50, bb: 100, ante: 10 });
+  let mism = 0;
+  const decs = [];
+  for (let k = 0; k < 60; k++) {
+    g.startHand();
+    let guard = 0;
+    while (!g.handOver && guard++ < 200) {
+      if (g.runoutPending) { g.dealNextStreet(); continue; }
+      const p = g.players[g.toAct];
+      const d = H.Strategy.decide(g, p, { iters: 50 });
+      if (p.isHuman) {
+        const adv = H.Strategy.advise(g, p, { iters: 100 });
+        const t = Math.random() < 0.3 ? 'fold' : d.type;
+        decs.push(Rv.decisionRecord(g, p, adv, Rv.evalDecision(g, p, adv, t, { iters: 100 })));
+        g.act(p.id, t, d.amount);
+      } else g.act(p.id, d.type, d.amount);
+    }
+    const h = g.history[g.history.length - 1];
+    const r = Rv.replay(h);
+    for (const p of h.players) if (r.game.players[p.id].stack - p.start !== p.net) mism++;
+    if (r.game.board.slice(0, h.board.length).join() !== h.board.join()) mism++;
+  }
+  ok(mism === 0, `리플레이 결과 = 기록 (불일치 ${mism})`);
+  ok(decs.length > 0 && decs.every((d) => typeof d.ok === 'boolean' && d.spot), '결정 기록 구조');
+  ok(decs.every((d) => d.evLoss == null || d.evLoss >= 0), 'EV 손실은 0 이상');
+  const lk = Rv.leaks(decs, 3);
+  ok(lk.total === decs.length && lk.bySpot.reduce((s, x) => s + x.n, 0) === decs.length, '리크 집계 합계');
+  const txt = Rv.handText(g.history[g.history.length - 1]);
+  ok(/\*\*\* 프리플랍 \*\*\*/.test(txt) && /\*\*\* 결과 \*\*\*/.test(txt), '핸드 히스토리 텍스트');
+  const st = r0 => r0.steps.find((s) => s.actor === 0);
+  let rs = null;
+  for (let i = g.history.length - 1; i >= 0 && !rs; i--) rs = st(Rv.replay(g.history[i]));
+  const rv = rs && Rv.reviewStep(rs, 100);
+  ok(rv && rv.adv && rv.ev && ['raise', 'call', 'fold'].includes(rv.ev.kind), '리플레이 단계 리뷰');
+  const ak = Rv.pickHand('AKs');
+  ok(ak && (ak[0] >> 2) !== (ak[1] >> 2) && (ak[0] & 3) === (ak[1] & 3), 'AKs 수딧 지정');
+  ok(Rv.pickHand('Ah Kd').join() === hand('Ah Kd').join() && Rv.pickHand('') === null, '정확한 카드 · 랜덤');
+  let threw = false; try { Rv.pickHand('Ah Kd', new Set(hand('Ah'))); } catch (e) { threw = true; }
+  ok(threw, '보드와 겹치면 오류');
 }
 
 console.log('▶ 성향');

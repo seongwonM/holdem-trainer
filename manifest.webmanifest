@@ -1,0 +1,20 @@
+{
+  "name": "홀덤 트레이너",
+  "short_name": "홀덤 트레이너",
+  "description": "GTO 봇과 연습하는 텍사스 홀덤 트레이너 — 가이드, 리플레이, 드릴, 계산기",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f1419",
+  "theme_color": "#0f1419",
+  "lang": "ko",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-512-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "연습 도구", "url": "./tools.html" }
+  ]
+}

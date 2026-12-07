@@ -46,6 +46,11 @@
   let recentReads = [];
   let curHandFlags = null;
   let oppStats = {}, oppCountedHand = 0;
+  let decisions = [];   // 내 모든 결정 (리크 파인더)
+  let graph = [];       // 누적 손익 [{h, bb}]
+  let scenario = null;  // 상황 재현 {hand, pos, board, stackBB, repeat}
+  const SESSION = 'holdemTrainer.session.v1';
+  const Rv = H.Review;
 
   const human = () => game && game.players.find((p) => p.isHuman);
   const fmt = (x) => {
@@ -82,6 +87,7 @@
     paused = false;
     $('btnPause').textContent = '일시정지';
     clearTimer();
+    clearSession();
     const n = S.numPlayers;
     if (S.humanSeat >= n) S.humanSeat = 0;
     const players = [];
@@ -98,6 +104,7 @@
     handLogs = {};
     recentReads = [];
     oppStats = {}; oppCountedHand = 0;
+    decisions = []; graph = [{ h: 0, bb: 0 }];
     $('log').innerHTML = '';
     logLine(0, 'log-hand', `새 게임 — ${n}인 · ${S.mode === 'cash' ? '캐시' : '토너먼트'} · 블라인드 ${S.sb}/${S.bb}${+S.ante ? ' · 앤티 ' + S.ante : ''}`);
     document.body.classList.toggle('four', !!S.fourColor);
@@ -110,9 +117,15 @@
     $('banner').classList.add('hidden');
     const me = human();
     if (me && me.needsRebuy) { render(); return; }
-    if (!game.startHand()) { render(); return; }
+    let opts = {}, isScenario = false;
+    if (scenario) {
+      try { opts = scenarioOpts(); isScenario = true; }
+      catch (e) { logLine(game.handNo, 'log-bad', '상황 연습 설정 오류: ' + e.message); scenario = null; }
+    }
+    if (!game.startHand(opts)) { render(); return; }
+    if (isScenario) logLine(game.handNo, 'log-note', '🎯 상황 연습 핸드 (손익 그래프·통계에서 제외, 리크 분석에는 포함)');
     humanAdvice = null; guideInfo = null; hintRevealed = false; recentReads = [];
-    curHandFlags = { inHand: me && me.inHand };
+    curHandFlags = { inHand: me && me.inHand, scenario: isScenario };
     step();
   }
 
@@ -174,33 +187,30 @@
     doAct(p, type, amount);
   }
 
-  // 내 액션이 가이드(차트)와 맞는지 평가
+  // 내 액션이 가이드(차트)와 맞는지 평가 + EV 손실 근사 + 리크용 기록
   function gradeAction(p, adv, type, L) {
-    let kind;
-    if (type === 'fold') kind = L.toCall === 0 ? 'call' : 'fold';
-    else if (type === 'check' || type === 'call') kind = 'call';
-    else if (type === 'allin') kind = L.maxTo > game.currentBet && L.canRaise ? 'raise' : 'call';
-    else kind = 'raise';
-    const fq = kind === 'raise' ? adv.pRaise : kind === 'call' ? (L.toCall === 0 ? adv.pCall + adv.pFold : adv.pCall) : adv.pFold;
+    let ev;
+    try { ev = Rv.evalDecision(game, p, adv, type, { iters: Math.min(+S.eqIters || 500, 500) }); }
+    catch (e) { console.error(e); return; }
+    const rec = Rv.decisionRecord(game, p, adv, ev);
+    decisions.push(rec);
+    if (decisions.length > 3000) decisions.shift();
     const recTxt = recText(adv, L);
-    const kindKo = { raise: L.isBet ? '벳/레이즈' : '레이즈', call: L.toCall ? '콜' : '체크', fold: '폴드' }[kind];
-    const hand = Rg.handClass(p.cards[0], p.cards[1]);
+    const kindKo = { raise: L.isBet ? '벳/레이즈' : '레이즈', call: L.toCall ? '콜' : '체크', fold: '폴드' }[ev.kind];
+    const evTxt = ev.evLoss ? ` · EV 손실 약 ${ev.evLoss.toFixed(1)}BB` : '';
     if (game.street === 'preflop') {
       stats.pre++;
-      if (fq >= 0.1) { stats.preMatch++; logLine(game.handNo, 'log-note log-good', `✓ 차트 일치 (${kindKo} ${Math.round(fq * 100)}%)`); }
-      else {
-        logLine(game.handNo, 'log-note log-bad', `✗ 차트와 다름 — ${hand} @ ${p.posLabel}: 권장 ${recTxt}`);
-        stats.mistakes.unshift({ handNo: game.handNo, street: '프리플랍', hand, pos: p.posLabel, did: kindKo, rec: recTxt, situation: adv.situation });
-      }
+      if (ev.ok) { stats.preMatch++; logLine(game.handNo, 'log-note log-good', `✓ 차트 일치 (${kindKo} ${Math.round(ev.fq * 100)}%)`); }
+      else logLine(game.handNo, 'log-note log-bad', `✗ 차트와 다름 — ${rec.hand} @ ${p.posLabel}: 권장 ${recTxt}${evTxt}`);
     } else {
       stats.post++;
-      if (fq >= 0.1) stats.postMatch++;
-      else {
-        logLine(game.handNo, 'log-note log-bad', `△ 가이드와 다름 — 권장 ${recTxt}${adv.eq != null ? ` (에쿼티 ${(adv.eq * 100).toFixed(0)}%${adv.potOdds ? `, 필요 ${(adv.potOdds * 100).toFixed(0)}%` : ''})` : ''}`);
-        stats.mistakes.unshift({ handNo: game.handNo, street: { flop: '플랍', turn: '턴', river: '리버' }[game.street], hand, pos: p.posLabel, did: kindKo, rec: recTxt, situation: adv.situation });
-      }
+      if (ev.ok) stats.postMatch++;
+      else logLine(game.handNo, 'log-note log-bad', `△ 가이드와 다름 — 권장 ${recTxt}${ev.eq != null ? ` (에쿼티 ${(ev.eq * 100).toFixed(0)}%${ev.potOdds ? `, 필요 ${(ev.potOdds * 100).toFixed(0)}%` : ''})` : ''}${evTxt}`);
     }
-    if (stats.mistakes.length > 30) stats.mistakes.pop();
+    if (!ev.ok) {
+      stats.mistakes.unshift({ handNo: game.handNo, street: Rv.STREET_KO[game.street], hand: rec.hand, pos: p.posLabel, did: kindKo, rec: recTxt, situation: adv.situation, evLoss: ev.evLoss });
+      if (stats.mistakes.length > 30) stats.mistakes.pop();
+    }
   }
 
   function recText(adv, L) {
@@ -231,7 +241,7 @@
         for (const a of acts) if (a.street !== 'preflop') { if (a.isRaise) o.aggr++; else if (a.type === 'call') o.pass++; }
       }
     }
-    if (curHandFlags && curHandFlags.inHand && !curHandFlags.counted) {
+    if (curHandFlags && curHandFlags.inHand && !curHandFlags.counted && !curHandFlags.scenario) {
       curHandFlags.counted = true;
       const acts = game.actions.filter((a) => a.pid === me.id);
       const pre = acts.filter((a) => a.street === 'preflop' && a.type !== 'post');
@@ -245,7 +255,10 @@
       const sawFlop = game.board.length >= 3 && (!foldRec || foldRec.street !== 'preflop') && game.actions.some((a) => a.street !== 'preflop');
       if (sawFlop || (game.board.length >= 3 && !foldRec)) stats.sawFlop++;
       if (game.result.type === 'showdown' && me.shown) { stats.wtsd++; if (me.won > 0) stats.wsd++; }
+      graph.push({ h: game.handNo, bb: Math.round(stats.netBB * 10) / 10 });
+      if (graph.length > 5000) graph.splice(1, 1);
     }
+    saveSession();
     render();
     renderHistory();
     renderStats();
@@ -325,6 +338,9 @@
 
   function logLine(hn, cls, text) {
     (handLogs[hn] = handLogs[hn] || []).push({ cls, text });
+    appendLogEl(cls, text);
+  }
+  function appendLogEl(cls, text) {
     const el = document.createElement('div');
     el.className = 'log-line ' + (cls || '');
     el.textContent = text;
@@ -347,6 +363,7 @@
   function renderTop() {
     const lvl = game.cfg.mode === 'tournament' ? ` · 레벨 <b>${game.level + 1}</b> (다음 상승까지 ${game.cfg.levelHands - ((game.handNo - 1) % game.cfg.levelHands)}핸드)` : '';
     $('topInfo').innerHTML = `핸드 <b>#${game.handNo}</b> · 블라인드 <b>${game.sb.toLocaleString()}/${game.bb.toLocaleString()}</b>${game.ante ? ` · 앤티 <b>${game.ante.toLocaleString()}</b>${game.cfg.bbAnte ? '(BB)' : ''}` : ''}${lvl}`;
+    if (scenario) $('topInfo').innerHTML += ` · <b class="sc-on">🎯 상황 연습${scenario.repeat ? ' (반복)' : ''}</b>`;
     $('modePractice').classList.toggle('on', S.uiMode === 'practice');
     $('modeGuide').classList.toggle('on', S.uiMode === 'guide');
   }
@@ -605,8 +622,10 @@
       const net = mine ? mine.net : 0;
       const lines = (handLogs[h.handNo] || []).map((l) => `<div class="log-line ${l.cls}">${esc(l.text)}</div>`).join('');
       return `<details class="hist"><summary>#${h.handNo} ${mine ? mine.cards.map(miniCard).join('') + ' ' + mine.pos : '(관전)'} <span class="muted">${h.board.map(miniCard).join('')}</span>
-        <span class="net ${net > 0 ? 'pos-net' : net < 0 ? 'neg-net' : ''}">${net > 0 ? '+' : ''}${fmt(net)}</span></summary>${lines}</details>`;
+        <span class="net ${net > 0 ? 'pos-net' : net < 0 ? 'neg-net' : ''}">${net > 0 ? '+' : ''}${fmt(net)}</span></summary>
+        <div class="hist-act"><button data-replay="${h.handNo}">▶ 리플레이·리뷰</button> <button data-copy="${h.handNo}">복사</button></div>${lines}</details>`;
     }).join('') : '<p class="muted">아직 기록이 없습니다.</p>';
+    if (hs.length) $('tab-history').insertAdjacentHTML('afterbegin', `<div class="hist-tools"><button id="btnExport">전체 핸드 히스토리 내보내기 (.txt)</button> <span class="muted small">최근 ${game.history.length}핸드</span></div>`);
   }
 
   function renderStats() {
@@ -626,6 +645,8 @@
     html += card('포스트플랍 가이드 일치', pc(s.postMatch, s.post), `${s.postMatch}/${s.post} 결정`);
     if (me) html += card('현재 스택', fmt(me.stack), `리바이 ${me.rebuys}회`);
     html += '</div>';
+    html += `<h4 style="margin:14px 0 4px">누적 손익 (BB)</h4>${graphHTML()}`;
+    html += `<h4 style="margin:14px 0 4px">리크 파인더</h4>${leakHTML()}`;
     // 상대 HUD
     const bots = game.players.filter((p) => !p.isHuman);
     html += `<h4 style="margin:14px 0 2px">상대 통계 (HUD)</h4><div class="muted small">VPIP=참여율 · PFR=프리플랍 레이즈율 · AF=포스트플랍 벳·레이즈/콜 비율</div>
@@ -637,9 +658,10 @@
       <div class="muted small">참고 기준(시뮬레이션 6인): GTO 20/15 · 보수 12/8 · 공격 31/25 · 콜링 36/11 · 랜덤 31/22</div>`;
     if (s.mistakes.length) {
       html += `<h4 style="margin:14px 0 6px">최근 다르게 플레이한 지점</h4>`;
-      html += s.mistakes.map((m) => `<div class="g-sec small"><b>#${m.handNo} ${m.street}</b> ${esc(m.hand)} @ ${esc(m.pos)}<br><span class="muted">${esc(m.situation)}</span><br>내 선택: <span class="log-bad">${esc(m.did)}</span> · 권장: <span class="log-good">${esc(m.rec)}</span></div>`).join('');
+      html += s.mistakes.map((m) => `<div class="g-sec small"><b>#${m.handNo} ${m.street}</b> ${esc(m.hand)} @ ${esc(m.pos)}<br><span class="muted">${esc(m.situation)}</span><br>내 선택: <span class="log-bad">${esc(m.did)}</span> · 권장: <span class="log-good">${esc(m.rec)}</span>${m.evLoss ? ` · EV 손실 ≈ ${m.evLoss.toFixed(1)}BB` : ''} <a data-replay="${m.handNo}">리플레이</a></div>`).join('');
     }
     $('tab-stats').innerHTML = html;
+    bindGraph();
   }
 
   function showTab(name) {
@@ -688,10 +710,246 @@
     $('rangeInfo').innerHTML = info;
   }
 
+  /* ───────── 세션 저장 · 이어하기 ───────── */
+  function saveSession() {
+    if (!game) return;
+    try {
+      const keep = new Set(game.history.slice(-100).map((h) => h.handNo));
+      const logs = {};
+      for (const k in handLogs) if (keep.has(+k)) logs[k] = handLogs[k];
+      localStorage.setItem(SESSION, JSON.stringify({
+        v: 1, savedAt: Date.now(), game: game.serialize({ historyLimit: 100 }),
+        stats, oppStats, oppCountedHand, decisions: decisions.slice(-1500), graph, handLogs: logs, scenario,
+      }));
+    } catch (e) { console.warn('세션 저장 실패', e); }
+  }
+  function clearSession() { try { localStorage.removeItem(SESSION); } catch (e) { /* 무시 */ } }
+  function restoreSession() {
+    let d;
+    try { d = JSON.parse(localStorage.getItem(SESSION) || 'null'); } catch (e) { d = null; }
+    if (!d || d.v !== 1 || !d.game) return false;
+    try {
+      game = H.Game.restore(d.game);
+      if (!game.handOver) return false; // 핸드 종료 시점에만 저장되므로 정상이라면 항상 종료 상태
+    } catch (e) { console.warn(e); return false; }
+    game.on(onEvent);
+    gen++;
+    stats = d.stats; oppStats = d.oppStats || {}; oppCountedHand = d.oppCountedHand || 0;
+    decisions = d.decisions || []; graph = d.graph || [{ h: 0, bb: 0 }]; handLogs = d.handLogs || {};
+    scenario = d.scenario || null;
+    recentReads = []; curHandFlags = null;
+    $('log').innerHTML = '';
+    const lastHands = Object.keys(handLogs).map(Number).sort((a, b) => a - b).slice(-5);
+    for (const hn of lastHands) for (const l of handLogs[hn]) appendLogEl(l.cls, l.text);
+    logLine(game.handNo, 'log-win', `↻ 이전 세션 이어하기 — 핸드 #${game.handNo}까지 진행됨 (${new Date(d.savedAt).toLocaleString()} 저장). 새로 시작하려면 설정 → 적용`);
+    render(); renderHistory(); renderStats();
+    return true;
+  }
+
+  /* ───────── 상황 재현 ───────── */
+  function scenarioOpts() {
+    const me = human();
+    if (!scenario || !me || me.out || me.stack <= 0) return {};
+    const opts = {};
+    const board = scenario.board ? Rv.parseCards(scenario.board) : [];
+    if (board.length) opts.board = board;
+    const hand = Rv.pickHand(scenario.hand, new Set(board));
+    if (hand) opts.holes = { [me.id]: hand };
+    if (scenario.pos) { const b = game.buttonFor(me.id, scenario.pos); if (b != null) opts.button = b; }
+    if (scenario.stackBB > 0 && game.cfg.mode === 'cash') {
+      const target = Math.round(scenario.stackBB * game.bb);
+      for (const p of game.players) if (!p.out && p.stack > 0) { p.invested += target - p.stack; p.stack = target; }
+    }
+    if (!scenario.repeat) scenario = null;
+    return opts;
+  }
+  function openScenario() {
+    const f = $('scForm');
+    const n = game ? game.seated().length : S.numPlayers;
+    f.pos.innerHTML = '<option value="">랜덤 (순서대로)</option>' + H.Game.positionLabels(n).map((l) => `<option value="${l.posKey === 'HU_BTN' ? 'BTN' : l.posLabel}">${l.posLabel}</option>`).join('');
+    const sc = scenario || {};
+    f.hand.value = sc.hand || ''; f.board.value = sc.board || ''; f.pos.value = sc.pos || ''; f.stackBB.value = sc.stackBB || 0; f.repeat.checked = sc.repeat !== false;
+    $('scErr').textContent = '';
+    $('scenarioDlg').showModal();
+  }
+  function applyScenario() {
+    const f = $('scForm');
+    const sc = { hand: f.hand.value.trim(), pos: f.pos.value, board: f.board.value.trim(), stackBB: +f.stackBB.value || 0, repeat: f.repeat.checked };
+    try {
+      const b = sc.board ? Rv.parseCards(sc.board) : [];
+      if (b.length > 5) throw new Error('보드는 최대 5장');
+      Rv.pickHand(sc.hand, new Set(b));
+    } catch (e) { $('scErr').textContent = e.message; return; }
+    scenario = sc.hand || sc.pos || sc.board || sc.stackBB ? sc : null;
+    $('scenarioDlg').close();
+    if (game.handOver) startNext();
+    else { logLine(game.handNo, 'log-note', '🎯 상황 연습은 다음 핸드부터 적용됩니다'); render(); }
+  }
+
+  /* ───────── 리플레이 · 리뷰 ───────── */
+  let rp = null;
+  function openReplay(handNo) {
+    const h = game.history.find((x) => x.handNo === handNo);
+    if (!h) return;
+    try { rp = Object.assign(Rv.replay(h), { h, i: 0, cache: {} }); }
+    catch (e) { alert('리플레이 실패: ' + e.message); return; }
+    const heroId = (h.players.find((p) => p.isHuman) || {}).id;
+    rp.heroId = heroId;
+    $('rpTitle').textContent = `핸드 #${h.handNo} 리플레이`;
+    $('replayDlg').showModal();
+    // 내 첫 결정 직전으로 이동
+    const first = rp.steps.findIndex((s, k) => k > 0 && s.actor === heroId);
+    rp.i = first > 0 ? first - 1 : 0;
+    drawReplay();
+  }
+  function drawReplay() {
+    const st = rp.steps[rp.i];
+    const g = H.Game.restore(st.snap);
+    const all = $('rpAll').checked;
+    const nxt = rp.steps[rp.i + 1];
+    let t = `<div class="rp-board">${[0, 1, 2, 3, 4].map((k) => cardHTML(g.board[k] == null ? null : g.board[k])).join('')}</div>
+      <div class="rp-pot">팟 ${fmt(g.pot())} · ${g.handOver ? '종료' : Rv.STREET_KO[g.street] || ''}</div><div class="rp-seats">`;
+    for (const p of g.players) {
+      if (!p.inHand) continue;
+      const vis = all || p.id === rp.heroId || (g.handOver && p.shown);
+      const la = p.lastAction ? ({ fold: '폴드', check: '체크', call: '콜', bet: '벳', raise: '레이즈', allin: '올인' }[p.lastAction.type] || '') + (p.lastAction.to && p.lastAction.type !== 'call' ? ' ' + fmt(p.lastAction.to) : '') : '';
+      t += `<div class="rp-seat ${p.folded ? 'folded' : ''} ${nxt && nxt.actor === p.id ? 'active' : ''} ${p.id === rp.heroId ? 'me' : ''}">
+        <div class="rp-cards">${p.cards.map((c) => cardHTML(vis ? c : 'back')).join('')}</div>
+        <div><b>${esc(p.name)}</b> <span class="pos">${p.posLabel}</span>${p.id === g.button ? ' <span class="dealer-mini">D</span>' : ''}<br>
+        <span class="muted">${fmt(p.stack)}</span>${p.bet ? ` · 베팅 ${fmt(p.bet)}` : ''}${la ? ` · <i>${la}</i>` : ''}${g.handOver && p.net ? ` <span class="${p.net > 0 ? 'pos-net' : 'neg-net'}">${p.net > 0 ? '+' : ''}${fmt(p.net)}</span>` : ''}</div></div>`;
+    }
+    t += '</div>';
+    $('rpTable').innerHTML = t;
+    $('rpPos').textContent = `${rp.i + 1} / ${rp.steps.length}`;
+    $('rpSteps').innerHTML = rp.steps.map((s, k) => `<li data-k="${k}" class="${k === rp.i ? 'cur' : ''} ${s.actor === rp.heroId ? 'mine' : ''} ${s.actor == null ? 'street' : ''}">${esc(s.label)}</li>`).join('');
+    const cur = $('rpSteps').querySelector('.cur');
+    if (cur) cur.scrollIntoView({ block: 'nearest' });
+    // 다음 액션이 내 결정이면 리뷰
+    let rv = '';
+    if (nxt && nxt.actor != null) {
+      const who = g.players[nxt.actor];
+      rv = `<div class="muted small">다음 액션: <b>${esc(nxt.label)}</b></div>`;
+      if (nxt.actor === rp.heroId) {
+        let r = rp.cache[rp.i + 1];
+        if (!r) { try { r = rp.cache[rp.i + 1] = Rv.reviewStep(nxt, +S.eqIters || 600); } catch (e) { console.error(e); } }
+        if (r) {
+          const L = r.adv.L, ev = r.ev;
+          const pc = (x) => Math.round(x * 100) + '%';
+          rv += `<div class="g-sec"><h4>내 결정 리뷰 — ${esc(r.adv.situation || '')}</h4>
+            <div class="g-item"><div class="row"><span class="lbl">권장</span><span class="val">${esc(recText(r.adv, L))}</span></div></div>
+            <div class="g-item"><div class="row"><span class="lbl">내 선택</span><span class="val ${ev.ok ? 'good' : 'bad'}">${{ raise: L.isBet ? '벳' : '레이즈', call: L.toCall ? '콜' : '체크', fold: '폴드' }[ev.kind]} (권장 빈도 ${pc(ev.fq)}) ${ev.ok ? '✓' : '✗ ' + esc(ev.mistake || '')}</span></div></div>
+            ${ev.eq != null ? `<div class="g-item"><div class="row"><span class="lbl">에쿼티 (추정 레인지 상대)</span><span class="val">${pc(ev.eq)}${ev.potOdds ? ` · 필요 ${pc(ev.potOdds)}` : ''}</span></div></div>` : ''}
+            ${ev.evLoss != null ? `<div class="g-item"><div class="row"><span class="lbl">EV 손실 (근사)</span><span class="val ${ev.evLoss > 0 ? 'bad' : 'good'}">${ev.evLoss.toFixed(2)} BB</span></div><div class="tip">EV(콜) = 에쿼티×(팟+콜) − 콜. 이후 베팅은 고려하지 않은 근사치입니다.</div></div>` : ''}
+            ${(r.adv.notes || []).length ? `<div class="tip">${r.adv.notes.map(esc).join('<br>')}</div>` : ''}</div>`;
+        }
+      } else rv += `<div class="tip">${esc(who.name)}의 결정 — 내 결정 지점에서 리뷰가 표시됩니다.</div>`;
+    } else if (g.handOver) rv = '<div class="muted small">핸드 종료</div>';
+    $('rpReview').innerHTML = rv;
+  }
+  function rpGo(i) { if (!rp) return; rp.i = Math.max(0, Math.min(rp.steps.length - 1, i)); drawReplay(); }
+  function rpNextMine() {
+    if (!rp) return;
+    const k = rp.steps.findIndex((s, j) => j > rp.i + 1 && s.actor === rp.heroId);
+    rpGo(k > 0 ? k - 1 : rp.steps.length - 1);
+  }
+
+  /* ───────── 내보내기 ───────── */
+  function download(name, text) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  function exportHistory() {
+    if (!game.history.length) return;
+    const txt = game.history.map((h) => Rv.handText(h)).join('\n\n');
+    download(`holdem-hands-${new Date().toISOString().slice(0, 10)}.txt`, txt);
+  }
+  function copyHand(handNo, btn) {
+    const h = game.history.find((x) => x.handNo === handNo);
+    if (!h) return;
+    const txt = Rv.handText(h);
+    const done = () => { btn.textContent = '복사됨'; setTimeout(() => (btn.textContent = '복사'), 1200); };
+    if (navigator.clipboard) navigator.clipboard.writeText(txt).then(done, () => download(`hand-${handNo}.txt`, txt));
+    else download(`hand-${handNo}.txt`, txt);
+  }
+
+  /* ───────── 누적 손익 그래프 (SVG, 단일 시리즈) ───────── */
+  function graphHTML() {
+    if (graph.length < 2) return '<div class="muted small">핸드를 플레이하면 누적 손익 그래프가 그려집니다.</div>';
+    const W = 320, Hh = 150, pl = 34, pr = 8, pt = 10, pb = 20;
+    const xs = graph.map((p) => p.h), ys = graph.map((p) => p.bb);
+    const x0 = xs[0], x1 = Math.max(xs[xs.length - 1], x0 + 1);
+    let y0 = Math.min(0, ...ys), y1 = Math.max(0, ...ys);
+    if (y1 - y0 < 10) { y1 += 5; y0 -= 5; }
+    const X = (v) => pl + ((v - x0) / (x1 - x0)) * (W - pl - pr);
+    const Y = (v) => pt + ((y1 - v) / (y1 - y0)) * (Hh - pt - pb);
+    const nice = (v) => Math.round(v);
+    const d = graph.map((p, i) => (i ? 'L' : 'M') + X(p.h).toFixed(1) + ' ' + Y(p.bb).toFixed(1)).join(' ');
+    const last = graph[graph.length - 1];
+    let svg = `<svg class="pnl" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="누적 손익 그래프 (BB)">
+      <line x1="${pl}" x2="${W - pr}" y1="${Y(y1)}" y2="${Y(y1)}" class="grid"/>
+      <line x1="${pl}" x2="${W - pr}" y1="${Y(y0)}" y2="${Y(y0)}" class="grid"/>
+      <line x1="${pl}" x2="${W - pr}" y1="${Y(0)}" y2="${Y(0)}" class="zero"/>
+      <text x="${pl - 4}" y="${Y(y1) + 4}" class="ax" text-anchor="end">${nice(y1)}</text>
+      <text x="${pl - 4}" y="${Y(0) + 4}" class="ax" text-anchor="end">0</text>
+      <text x="${pl - 4}" y="${Y(y0) + 4}" class="ax" text-anchor="end">${nice(y0)}</text>
+      <text x="${pl}" y="${Hh - 4}" class="ax">#${x0}</text>
+      <text x="${W - pr}" y="${Hh - 4}" class="ax" text-anchor="end">#${xs[xs.length - 1]}</text>
+      <path d="${d}" class="line"/>
+      <circle cx="${X(last.h)}" cy="${Y(last.bb)}" r="4" class="end"/>
+      <g class="hover hidden"><line class="cross" y1="${pt}" y2="${Hh - pb}"/><circle r="4" class="dot"/></g>
+      <rect class="hit" x="${pl}" y="0" width="${W - pl - pr}" height="${Hh}" fill="transparent"/>
+    </svg>`;
+    return `<div class="pnl-wrap" data-x0="${x0}" data-x1="${x1}" data-y0="${y0}" data-y1="${y1}">${svg}<div class="pnl-tip hidden"></div></div>`;
+  }
+  function bindGraph() {
+    const wrap = document.querySelector('#tab-stats .pnl-wrap');
+    if (!wrap) return;
+    const svg = wrap.querySelector('svg'), hov = svg.querySelector('.hover'), tip = wrap.querySelector('.pnl-tip');
+    const W = 320, Hh = 150, pl = 34, pr = 8, pt = 10, pb = 20;
+    const x0 = +wrap.dataset.x0, x1 = +wrap.dataset.x1, y0 = +wrap.dataset.y0, y1 = +wrap.dataset.y1;
+    const X = (v) => pl + ((v - x0) / (x1 - x0)) * (W - pl - pr);
+    const Y = (v) => pt + ((y1 - v) / (y1 - y0)) * (Hh - pt - pb);
+    const move = (clientX) => {
+      const r = svg.getBoundingClientRect();
+      const vx = ((clientX - r.left) / r.width) * W;
+      const hv = x0 + ((vx - pl) / (W - pl - pr)) * (x1 - x0);
+      let best = graph[0];
+      for (const p of graph) if (Math.abs(p.h - hv) < Math.abs(best.h - hv)) best = p;
+      hov.classList.remove('hidden');
+      hov.querySelector('.cross').setAttribute('x1', X(best.h)); hov.querySelector('.cross').setAttribute('x2', X(best.h));
+      hov.querySelector('.dot').setAttribute('cx', X(best.h)); hov.querySelector('.dot').setAttribute('cy', Y(best.bb));
+      tip.classList.remove('hidden');
+      tip.innerHTML = `핸드 #${best.h} · <b>${best.bb >= 0 ? '+' : ''}${best.bb.toFixed(1)} BB</b>`;
+      tip.style.left = Math.min(r.width - 120, Math.max(0, (X(best.h) / W) * r.width - 50)) + 'px';
+    };
+    svg.addEventListener('mousemove', (e) => move(e.clientX));
+    svg.addEventListener('touchmove', (e) => { move(e.touches[0].clientX); }, { passive: true });
+    svg.addEventListener('mouseleave', () => { hov.classList.add('hidden'); tip.classList.add('hidden'); });
+  }
+
+  /* ───────── 리크 파인더 ───────── */
+  function leakHTML() {
+    if (!decisions.length) return '<div class="muted small">내 결정이 쌓이면 상황별 약점을 찾아줍니다.</div>';
+    const lk = Rv.leaks(decisions, 5);
+    const pc = (x) => Math.round(x * 100) + '%';
+    let h = `<div class="small">결정 <b>${lk.total}</b>개 · 권장과 다름 <b>${lk.miss}</b> (${pc(lk.miss / lk.total)}) · 추정 EV 손실 합 <b>${lk.evTotal.toFixed(1)}BB</b> <span class="muted">(콜/폴드 결정만 계산)</span></div>`;
+    if (lk.top.length) {
+      h += `<div class="g-sec"><h4>주요 리크</h4>${lk.top.map((g) => `<div class="g-item"><div class="row"><span class="lbl">${esc(g.key)}</span><span class="val bad">${g.miss}/${g.n} (${pc(g.rate)})</span></div>${g.top ? `<div class="tip">주된 실수: ${esc(g.top[0])} ${g.top[1]}회${g.ev ? ` · EV 손실 ${g.ev.toFixed(1)}BB` : ''}</div>` : ''}</div>`).join('')}</div>`;
+    } else h += '<div class="muted small" style="margin:6px 0">뚜렷한 리크 없음 (상황별 5회 이상 · 불일치 25% 이상일 때 표시)</div>';
+    h += `<table class="opp-table"><tr><th>상황</th><th>결정</th><th>다름</th><th>EV손실</th></tr>${lk.bySpot.map((g) => `<tr><td>${esc(g.key)}</td><td>${g.n}</td><td>${pc(g.rate)}</td><td>${g.ev ? g.ev.toFixed(1) : '-'}</td></tr>`).join('')}</table>`;
+    if (lk.byPos.length) h += `<table class="opp-table"><tr><th>프리플랍 포지션</th><th>결정</th><th>다름</th></tr>${lk.byPos.map((g) => `<tr><td>${esc(g.key)}</td><td>${g.n}</td><td>${pc(g.rate)}</td></tr>`).join('')}</table>`;
+    if (lk.byType.length) h += `<div class="small" style="margin-top:6px">실수 유형: ${lk.byType.map((g) => `${esc(g.key)} <b>${g.n}</b>`).join(' · ')}</div>`;
+    return h;
+  }
+
   /* ───────── 설정 다이얼로그 ───────── */
   let draft = null;
   function openSettings() {
     draft = JSON.parse(JSON.stringify(S));
+    $('tPreset').value = '';
     const f = $('settingsForm');
     f.numPlayers.innerHTML = Array.from({ length: 9 }, (_, i) => `<option value="${i + 2}">${i + 2}인${i + 2 === 2 ? ' (헤즈업)' : i + 2 === 6 ? ' (6-max)' : i + 2 === 9 ? ' (풀링)' : ''}</option>`).join('');
     for (const k of ['numPlayers', 'mode', 'levelHands', 'sb', 'bb', 'ante', 'uiMode', 'botDelay', 'actionTimer', 'nextDelay', 'eqIters']) f[k].value = draft[k];
@@ -821,6 +1079,40 @@
       openRange(me && me.posKey != null && me.posKey !== 'BB' ? Rg.rfiKey(me.posKey) : 'RFI:3');
     };
     $('rangeClose').onclick = () => $('rangeDlg').close();
+    // 기록 탭 · 통계 탭: 리플레이/복사/내보내기
+    const sideClick = (e) => {
+      const t = e.target;
+      if (t.dataset.replay) { e.preventDefault(); openReplay(+t.dataset.replay); }
+      else if (t.dataset.copy) { e.preventDefault(); copyHand(+t.dataset.copy, t); }
+      else if (t.id === 'btnExport') exportHistory();
+    };
+    $('tab-history').addEventListener('click', sideClick);
+    $('tab-stats').addEventListener('click', sideClick);
+    $('rpClose').onclick = () => $('replayDlg').close();
+    $('rpFirst').onclick = () => rpGo(0);
+    $('rpPrev').onclick = () => rpGo(rp.i - 1);
+    $('rpNext').onclick = () => rpGo(rp.i + 1);
+    $('rpLast').onclick = () => rpGo(rp.steps.length - 1);
+    $('rpNextMine').onclick = rpNextMine;
+    $('rpAll').onchange = drawReplay;
+    $('rpSteps').onclick = (e) => { const li = e.target.closest('li'); if (li) rpGo(+li.dataset.k); };
+    $('replayDlg').addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight') { e.preventDefault(); rpGo(rp.i + 1); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); rpGo(rp.i - 1); }
+    });
+    $('btnScenario').onclick = openScenario;
+    $('scApply').onclick = applyScenario;
+    $('scClear').onclick = () => { scenario = null; $('scenarioDlg').close(); render(); saveSession(); };
+    $('tPreset').onchange = () => {
+      const pr = { turbo: [25, 6], normal: [50, 10], deep: [100, 15], push: [12, 8] }[$('tPreset').value];
+      if (!pr) return;
+      const f = $('settingsForm');
+      f.mode.value = 'tournament'; f.levelHands.value = pr[1];
+      const st = pr[0] * (+f.bb.value || 100);
+      draft.players.forEach((p) => (p.stack = st));
+      $('bulkStack').value = st;
+      drawSeatRows();
+    };
 
     document.addEventListener('keydown', (e) => {
       if (document.querySelector('dialog[open]')) return;
@@ -841,7 +1133,8 @@
   buildRangeSelect();
   bind();
   document.body.classList.toggle('four', !!S.fourColor);
-  newGame();
+  if (!restoreSession()) newGame();
+  window.addEventListener('pagehide', () => { if (game && game.handOver) saveSession(); });
   // 핸드 순위표는 첫 가이드 표시 전에 미리 계산
   setTimeout(() => H.Guide.computeHandRank(), 50);
 })();

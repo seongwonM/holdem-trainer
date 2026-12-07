@@ -69,8 +69,52 @@
       return null;
     }
 
-    /* ───────── 핸드 시작 ───────── */
-    startHand() {
+    /* 포지션 이름: 버튼부터 시계방향 n명 → [{posKey, posLabel}] */
+    static positionLabels(n) {
+      const out = [];
+      for (let idx = 0; idx < n; idx++) {
+        if (n === 2) out.push(idx === 0 ? { posKey: 'HU_BTN', posLabel: 'BTN/SB' } : { posKey: 'BB', posLabel: 'BB' });
+        else if (idx < 3) out.push({ posKey: ['BTN', 'SB', 'BB'][idx], posLabel: ['BTN', 'SB', 'BB'][idx] });
+        else {
+          const dist = n - idx; // 버튼까지 남은 칸
+          let posLabel;
+          if (idx === 3 && (n >= 6 || dist > 3)) posLabel = 'UTG';
+          else if (dist <= 3) posLabel = ['CO', 'HJ', 'LJ'][dist - 1];
+          else posLabel = 'UTG+' + (idx - 3);
+          out.push({ posKey: Math.min(dist, 7), posLabel });
+        }
+      }
+      return out;
+    }
+
+    /* 다음 핸드에서 버튼이 될 플레이어 id 후보들 각각의 내 포지션 → 상황 재현용 */
+    buttonFor(pid, wantLabel) {
+      const alive = (p) => !p.out && p.stack > 0;
+      const seated = this.seated();
+      for (const b of seated) {
+        const order = [b];
+        for (let cur = this.nextSeat(b.id, alive); cur.id !== b.id; cur = this.nextSeat(cur.id, alive)) order.push(cur);
+        const labels = Game.positionLabels(order.length);
+        const idx = order.findIndex((p) => p.id === pid);
+        if (idx >= 0 && (labels[idx].posLabel === wantLabel || (wantLabel === 'BTN' && labels[idx].posKey === 'HU_BTN'))) return b.id;
+      }
+      return null;
+    }
+
+    // 덱에서 한 장 (지정된 카드는 건너뜀)
+    draw() {
+      let c;
+      do { c = this.deck.deal(); } while (this.reserved && this.reserved.has(c));
+      return c;
+    }
+
+    /* ───────── 핸드 시작 ─────────
+     * opts.button : 이번 핸드 버튼 플레이어 id (상황 재현·리플레이)
+     * opts.holes  : { [pid]: [c1, c2] } 지정 홀카드
+     * opts.board  : [c, ...] 지정 보드 (앞에서부터 사용)
+     */
+    startHand(opts) {
+      opts = opts || {};
       const seated = this.seated();
       if (seated.length < 2) { this.gameOver = true; return false; }
       this.handNo++;
@@ -80,7 +124,9 @@
         this.emit({ type: 'level', level: this.level, sb: this.sb, bb: this.bb, ante: this.ante });
       }
       const alive = (p) => !p.out && p.stack > 0;
-      if (this.button < 0) {
+      if (opts.button != null && this.players[opts.button] && alive(this.players[opts.button])) {
+        this.button = opts.button;
+      } else if (this.button < 0) {
         const want = this.cfg.buttonSeat;
         const cand = want >= 0 && this.players[want] && alive(this.players[want]) ? this.players[want] : seated[H.Cards.randInt(seated.length)];
         this.button = cand.id;
@@ -98,25 +144,23 @@
       const order = [this.players[this.button]];
       for (let cur = this.nextSeat(this.button, alive); cur.id !== this.button; cur = this.nextSeat(cur.id, alive)) order.push(cur);
       const n = order.length;
+      const labels = Game.positionLabels(n);
       order.forEach((p, idx) => {
         p.inHand = true; p.folded = false;
-        if (n === 2) {
-          p.posKey = idx === 0 ? 'HU_BTN' : 'BB';
-          p.posLabel = idx === 0 ? 'BTN/SB' : 'BB';
-        } else if (idx < 3) {
-          p.posKey = ['BTN', 'SB', 'BB'][idx];
-          p.posLabel = p.posKey;
-        } else {
-          const dist = n - idx; // 버튼까지 남은 칸
-          p.posKey = Math.min(dist, 7);
-          if (idx === 3 && (n >= 6 || dist > 3)) p.posLabel = 'UTG';
-          else if (dist <= 3) p.posLabel = ['CO', 'HJ', 'LJ'][dist - 1];
-          else p.posLabel = 'UTG+' + (idx - 3);
-        }
+        p.posKey = labels[idx].posKey;
+        p.posLabel = labels[idx].posLabel;
       });
       this.order = order.map((p) => p.id);
       this.deck = new H.Cards.Deck();
-      for (let r = 0; r < 2; r++) for (let k = 1; k <= n; k++) order[k % n].cards.push(this.deck.deal());
+      // 지정 카드 예약 (중복 방지)
+      const holes = opts.holes || {};
+      this.forcedBoard = (opts.board || []).slice();
+      this.reserved = new Set(this.forcedBoard);
+      for (const k in holes) if (this.players[k] && this.players[k].inHand) for (const c of holes[k]) this.reserved.add(c);
+      for (let r = 0; r < 2; r++) for (let k = 1; k <= n; k++) {
+        const p = order[k % n];
+        p.cards.push(holes[p.id] ? holes[p.id][r] : this.draw());
+      }
 
       this.board = [];
       this.actions = [];
@@ -275,9 +319,10 @@
     dealNextStreet() {
       const next = NEXT_STREET[this.street];
       if (!next) { this.showdown(); return; }
-      this.deck.burn();
-      if (next === 'flop') this.board.push(this.deck.deal(), this.deck.deal(), this.deck.deal());
-      else this.board.push(this.deck.deal());
+      this.draw(); // 번 카드
+      const take = () => (this.forcedBoard && this.forcedBoard.length ? this.forcedBoard.shift() : this.draw());
+      if (next === 'flop') this.board.push(take(), take(), take());
+      else this.board.push(take());
       this.street = next;
       this.currentBet = 0;
       this.minRaise = this.bb;
@@ -390,7 +435,12 @@
         handNo: this.handNo,
         button: this.button,
         board: this.board.slice(),
-        players: this.players.filter((p) => p.inHand).map((p) => ({ id: p.id, name: p.name, pos: p.posLabel, cards: p.cards.slice(), net: p.net, shown: p.shown, handName: p.handName })),
+        sb: this.sb, bb: this.bb, ante: this.ante, bbAnte: !!this.cfg.bbAnte, level: this.level, mode: this.cfg.mode,
+        players: this.players.filter((p) => p.inHand).map((p) => ({
+          id: p.id, name: p.name, pos: p.posLabel, posKey: p.posKey, cards: p.cards.slice(), net: p.net, shown: p.shown, handName: p.handName,
+          start: p.startStack, isHuman: p.isHuman, profile: p.profile,
+        })),
+        seats: this.players.length,
         actions: this.actions.slice(),
         result: this.result,
       });
@@ -434,7 +484,60 @@
       p.needsRebuy = false;
       p.out = true;
     }
+
+    /* ───────── 직렬화 (세션 저장 · 멀티플레이 서버 상태 전송) ───────── */
+    serialize(opts) {
+      opts = opts || {};
+      const s = {};
+      for (const k of STATE_KEYS) if (this[k] !== undefined) s[k] = this[k];
+      s.cfg = this.cfg;
+      s.players = this.players.map((p) => Object.assign({}, p));
+      s.deck = this.deck ? { cards: this.deck.cards.slice(), pos: this.deck.pos } : null;
+      s.reserved = this.reserved ? [...this.reserved] : [];
+      s.history = opts.history === false ? [] : this.history.slice(-(opts.historyLimit || 200));
+      return JSON.parse(JSON.stringify(s));
+    }
+
+    static restore(data) {
+      const g = new Game(Object.assign({}, data.cfg, { players: data.players.map((p) => ({ name: p.name, stack: p.stack })) }));
+      for (const k of STATE_KEYS) if (data[k] !== undefined) g[k] = JSON.parse(JSON.stringify(data[k]));
+      g.players = data.players.map((p) => Object.assign({}, p));
+      if (data.deck) { g.deck = new H.Cards.Deck(); g.deck.cards = data.deck.cards.slice(); g.deck.pos = data.deck.pos; }
+      g.reserved = new Set(data.reserved || []);
+      g.history = data.history || [];
+      g.applyLevel();
+      return g;
+    }
+
+    /* ───────── 플레이어별 화면 (멀티플레이: 남의 홀카드·덱은 숨김) ─────────
+     * pid = 보는 사람 (null = 관전자). 쇼다운에서 공개된 카드만 보임 */
+    viewFor(pid) {
+      const legal = !this.handOver && !this.runoutPending && this.toAct === pid && pid != null ? this.legal(this.players[pid]) : null;
+      return {
+        handNo: this.handNo, street: this.street, board: this.board.slice(), button: this.button,
+        sb: this.sb, bb: this.bb, ante: this.ante, level: this.level,
+        pot: this.pot(), currentBet: this.currentBet, toAct: this.toAct, handOver: this.handOver,
+        runoutPending: this.runoutPending, gameOver: this.gameOver, result: this.result,
+        players: this.players.map((p) => {
+          const visible = p.id === pid || p.shown;
+          return {
+            id: p.id, name: p.name, isHuman: p.isHuman, profile: p.profile, stack: p.stack, bet: p.bet, total: p.total,
+            folded: p.folded, allIn: p.allIn, out: p.out, inHand: p.inHand, posKey: p.posKey, posLabel: p.posLabel,
+            lastAction: p.lastAction, shown: p.shown, handName: p.shown ? p.handName : '', won: p.won,
+            cards: visible ? p.cards.slice() : p.cards.map(() => null),
+          };
+        }),
+        actions: this.actions.slice(),
+        legal,
+        you: pid,
+      };
+    }
   }
+
+  // 직렬화 대상 스칼라/배열 상태
+  const STATE_KEYS = ['level', 'button', 'handNo', 'street', 'board', 'actions', 'handOver', 'gameOver', 'result',
+    'runoutPending', 'toAct', 'currentBet', 'minRaise', 'raiseCount', 'openerPid', 'lastAggressorPid', 'streetAggressor',
+    'sbPid', 'bbPid', 'order', 'forcedBoard'];
 
   H.Game = Game;
   H.BLIND_MULT = BLIND_MULT;

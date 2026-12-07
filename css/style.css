@@ -297,3 +297,46 @@ fieldset input[type=number] { width: 120px; }
 .opp-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
 .opp-table th, .opp-table td { padding: 4px 3px; border-bottom: 1px solid var(--line); text-align: right; }
 .opp-table th:first-child, .opp-table td:first-child { text-align: left; }
+
+/* ───────── 리플레이 · 상황 연습 · 그래프 · 리크 ───────── */
+.sc-on { color: var(--accent); }
+.sc-form label { display: block; margin: 8px 0; }
+.sc-form input[type=text], .sc-form input:not([type]), .sc-form select, .sc-form input[type=number] { width: 100%; margin-top: 3px; }
+.hist-tools { margin-bottom: 8px; }
+.hist-act { margin: 6px 0; display: flex; gap: 6px; }
+.hist-act button, .hist-tools button { font-size: 12px; padding: 3px 8px; }
+#replayDlg { max-width: 980px; }
+.rp-body { display: grid; grid-template-columns: 1fr 340px; gap: 14px; min-height: 0; }
+.rp-table { background: radial-gradient(ellipse at center, #1f6b43 0%, #14452c 80%); border-radius: 14px; padding: 12px; }
+.rp-board { display: flex; gap: 6px; justify-content: center; margin: 4px 0 6px; }
+.rp-pot { text-align: center; font-weight: 700; margin-bottom: 10px; }
+.rp-seats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.rp-seat { display: flex; gap: 8px; align-items: center; background: rgba(0, 0, 0, .35); border: 2px solid transparent; border-radius: 10px; padding: 6px; font-size: 12px; }
+.rp-seat.folded { opacity: .45; }
+.rp-seat.active { border-color: var(--accent); }
+.rp-seat.me { background: rgba(0, 0, 0, .55); }
+.rp-seat .pos { font-size: 10px; color: var(--accent); }
+.rp-cards { display: flex; gap: 2px; }
+.rp-cards .card { width: 30px; height: 43px; font-size: 12px; }
+.dealer-mini { display: inline-block; background: #fff; color: #000; border-radius: 50%; width: 15px; height: 15px; text-align: center; font-size: 10px; font-weight: 800; line-height: 15px; }
+.rp-side { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.rp-ctrl { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.rp-ctrl button { padding: 4px 8px; }
+.rp-steps { margin: 0; padding-left: 22px; max-height: 240px; overflow: auto; font-size: 12px; }
+.rp-steps li { cursor: pointer; padding: 1px 4px; border-radius: 4px; }
+.rp-steps li.mine { color: var(--accent); }
+.rp-steps li.street { color: var(--muted); }
+.rp-steps li.cur { background: var(--panel2); outline: 1px solid var(--line); }
+.val.good { color: #3fb950; } .val.bad { color: #f85149; }
+@media (max-width: 760px) { .rp-body { grid-template-columns: 1fr; } }
+.pnl-wrap { position: relative; max-width: 440px; }
+.pnl { width: 100%; height: auto; display: block; touch-action: pan-y; }
+.pnl .grid { stroke: #2b333c; stroke-width: 1; }
+.pnl .zero { stroke: #5a6570; stroke-width: 1; }
+.pnl .ax { fill: var(--muted); font-size: 10px; }
+.pnl .line { fill: none; stroke: #338ced; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.pnl .end, .pnl .dot { fill: #338ced; stroke: var(--panel); stroke-width: 2; }
+.pnl .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.pnl .hidden { display: none; }
+.pnl-tip { position: absolute; top: 0; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 12px; pointer-events: none; white-space: nowrap; }
+.opp-table + .opp-table { margin-top: 8px; }

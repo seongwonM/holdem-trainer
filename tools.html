@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>홀덤 트레이너 · 연습 도구</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="theme-color" content="#0f1419" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/tools.css" />
+</head>
+<body class="tools four">
+  <header class="topbar">
+    <div class="brand">♠ 연습 도구</div>
+    <nav class="tool-tabs" id="toolTabs">
+      <button data-t="pre" class="on">프리플랍 드릴</button>
+      <button data-t="post">C벳 퀴즈</button>
+      <button data-t="eq">승률 계산기</button>
+      <button data-t="pf">푸시/폴드</button>
+      <button data-t="icm">ICM</button>
+    </nav>
+    <div class="top-actions"><a href="index.html" class="btn-link">← 테이블로</a></div>
+  </header>
+
+  <main class="tool-main">
+    <!-- 프리플랍 드릴 -->
+    <section id="t-pre" class="tool">
+      <div class="drill-opts">
+        <label>인원 <select id="preN"><option value="6">6인</option><option value="9">9인</option><option value="2">헤즈업</option></select></label>
+        <label class="chk"><input type="checkbox" id="preRFI" checked /> 오픈</label>
+        <label class="chk"><input type="checkbox" id="preVS" checked /> 오픈에 대응</label>
+        <label class="chk"><input type="checkbox" id="pre3B" checked /> 3벳 대응</label>
+        <span class="spacer"></span>
+        <span class="drill-score" id="preScore"></span>
+        <button id="preReset" class="small-btn">기록 초기화</button>
+      </div>
+      <div class="drill-card">
+        <div class="drill-sit" id="preSit"></div>
+        <div class="drill-hand" id="preHand"></div>
+        <div class="drill-btns" id="preBtns"></div>
+        <div class="drill-fb" id="preFb"></div>
+      </div>
+      <div class="drill-chart"><div id="preGrid" class="range-grid"></div><div id="preInfo" class="small muted"></div></div>
+      <p class="muted small">경계선 근처 핸드 위주로 출제하고, 틀린 스팟은 몇 문제 뒤 다시 나옵니다(간격 반복). 정답 기준: 차트에서 그 액션 빈도가 25% 이상. 단축키 F/C/R, 다음 = Space.</p>
+    </section>
+
+    <!-- C벳 퀴즈 -->
+    <section id="t-post" class="tool hidden">
+      <div class="drill-opts">
+        <label class="chk"><input type="radio" name="postMode" value="any" checked /> 섞어서</label>
+        <label class="chk"><input type="radio" name="postMode" value="btn" /> BTN: C벳 할까?</label>
+        <label class="chk"><input type="radio" name="postMode" value="bb" /> BB: C벳에 대응</label>
+        <span class="spacer"></span>
+        <span class="drill-score" id="postScore"></span>
+      </div>
+      <div class="drill-card">
+        <div class="drill-sit" id="postSit"></div>
+        <div class="drill-board" id="postBoard"></div>
+        <div class="drill-hand" id="postHand"></div>
+        <div class="drill-btns" id="postBtns"></div>
+        <div class="drill-fb" id="postFb"></div>
+      </div>
+      <p class="muted small">상황: 6인 100BB, BTN 2.5BB 오픈 → SB 폴드 → BB 콜, 플랍. 정답은 이 앱 가이드의 판단(추정 레인지 대비 에쿼티·보드 텍스처·MDF 기반 근사)으로, 솔버 정답과 다를 수 있습니다.</p>
+    </section>
+
+    <!-- 승률 계산기 -->
+    <section id="t-eq" class="tool hidden">
+      <div class="eq-rows" id="eqRows"></div>
+      <div class="eq-ctrl">
+        <button id="eqAdd">+ 플레이어</button>
+        <label>보드 <input id="eqBoard" placeholder="예: Ah 7c 2d (비우면 프리플랍)" autocomplete="off" /></label>
+        <button id="eqRun" class="primary">계산</button>
+        <span id="eqProg" class="muted small"></span>
+      </div>
+      <p class="muted small">각 칸: 정확한 카드(AhKd) · 핸드/레인지(AKs, QQ+, A5s-A2s, KQo) · 비우면 랜덤. 몬테카를로 시뮬레이션(최대 6만 회).</p>
+    </section>
+
+    <!-- 푸시/폴드 -->
+    <section id="t-pf" class="tool hidden">
+      <div class="drill-opts">
+        <label>유효 스택 <input type="number" id="pfStack" value="10" min="1" max="30" step="0.5" /> BB</label>
+        <button id="pfRun" class="primary">계산</button>
+        <button id="pfTable">스택별 최대 푸시 표 (1~25BB)</button>
+        <span id="pfProg" class="muted small"></span>
+      </div>
+      <div class="pf-grids">
+        <div><h3>SB 올인 (푸시) <span id="pfPushPct" class="muted"></span></h3><div id="pfPush" class="range-grid"></div></div>
+        <div><h3>BB 콜 <span id="pfCallPct" class="muted"></span></h3><div id="pfCall" class="range-grid"></div></div>
+      </div>
+      <p class="muted small">헤즈업(또는 SB vs BB만 남은 상황) 내시 균형 근사: SB는 올인 또는 폴드만, BB는 콜 또는 폴드. 169×169 프리플랍 에쿼티 표로 가상 플레이(fictitious play) 반복 계산. 앤티 없음 기준. 경계에 있는 핸드는 푸시와 폴드의 EV 차이가 거의 없어 결과가 조금씩 흔들릴 수 있습니다. 표 모드에서 숫자 = 그 핸드로 푸시해도 되는 최대 스택(BB).</p>
+    </section>
+
+    <!-- ICM -->
+    <section id="t-icm" class="tool hidden">
+      <div class="icm-in">
+        <label>스택 (쉼표 구분) <input id="icmStacks" value="5000, 3000, 2000, 1000" autocomplete="off" /></label>
+        <label>상금 (1위부터) <input id="icmPay" value="50, 30, 20" autocomplete="off" /></label>
+        <button id="icmRun" class="primary">계산</button>
+      </div>
+      <div id="icmOut"></div>
+      <p class="muted small">Malmuth-Harville 모델: 1위 확률 = 칩 비율, 이후 순위는 남은 칩 비율로 연쇄 계산. 토너먼트 후반엔 칩 1개의 가치가 일정하지 않아서(큰 스택일수록 칩당 가치 ↓) 칩EV로는 이득인 콜도 ICM에선 폴드가 맞을 수 있습니다.</p>
+    </section>
+  </main>
+
+  <script src="js/cards.js"></script>
+  <script src="js/evaluator.js"></script>
+  <script src="js/ranges.js"></script>
+  <script src="js/equity.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/strategy.js"></script>
+  <script src="js/guide.js"></script>
+  <script src="js/review.js"></script>
+  <script src="js/data/pf-equity.js"></script>
+  <script src="js/tools.js"></script>
+  <script>if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');</script>
+</body>
+</html>

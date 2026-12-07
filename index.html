@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>홀덤 트레이너</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="theme-color" content="#0f1419" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
@@ -15,7 +18,9 @@
       <button data-mode="guide" id="modeGuide">가이드 모드</button>
     </div>
     <div class="top-actions">
+      <a href="tools.html" class="btn-link" title="프리플랍·C벳 드릴, 승률 계산기, 푸시/폴드, ICM">연습 도구</a>
       <a href="work.html" class="btn-link" title="스프레드시트처럼 보이는 화면 (` 또는 Esc = 가짜 실적표)">업무 모드</a>
+      <button id="btnScenario" title="핸드·포지션·보드·스택을 지정해 반복 연습">상황 연습</button>
       <button id="btnRanges" title="프리플랍 GTO 차트">레인지 차트</button>
       <button id="btnPause">일시정지</button>
       <button id="btnSettings" class="primary">설정 / 새 게임</button>
@@ -85,6 +90,9 @@
           <label>게임 방식
             <select name="mode"><option value="cash">캐시 게임</option><option value="tournament">토너먼트 (블라인드 상승)</option></select>
           </label>
+          <label>토너먼트 프리셋
+            <select id="tPreset"><option value="">직접 설정</option><option value="turbo">터보 — 25BB, 6핸드마다 상승</option><option value="normal">일반 — 50BB, 10핸드마다</option><option value="deep">딥 — 100BB, 15핸드마다</option><option value="push">숏스택 푸시/폴드 — 12BB, 8핸드마다</option></select>
+          </label>
           <label>블라인드 상승 주기 (핸드) <input type="number" name="levelHands" min="1" /></label>
           <label>스몰 블라인드 <input type="number" name="sb" min="1" /></label>
           <label>빅 블라인드 <input type="number" name="bb" min="2" /></label>
@@ -149,6 +157,49 @@
     </div>
   </dialog>
 
+  <!-- 상황 연습 -->
+  <dialog id="scenarioDlg">
+    <form method="dialog" id="scForm" class="sc-form">
+      <h2>상황 연습</h2>
+      <p class="muted small">다음 핸드를 원하는 조건으로 시작합니다. 비워두면 랜덤.</p>
+      <label>내 핸드 <input name="hand" placeholder="예: AhKd · AKs · QQ+, AJs+" autocomplete="off" /></label>
+      <label>내 포지션 <select name="pos"></select></label>
+      <label>보드 (플랍부터 순서대로, 그 스트리트까지 가면 적용) <input name="board" placeholder="예: Ah 7c 2d Ks" autocomplete="off" /></label>
+      <label>모든 플레이어 스택 (BB, 0 = 그대로 · 캐시 게임만) <input type="number" name="stackBB" min="0" /></label>
+      <label class="chk"><input type="checkbox" name="repeat" /> 해제할 때까지 매 핸드 반복</label>
+      <p class="muted small">상황 연습 핸드는 손익 그래프·통계에서 빠지고, 리크 분석에는 포함됩니다.</p>
+      <div id="scErr" class="log-bad small"></div>
+      <div class="dlg-actions">
+        <button type="button" id="scClear">해제</button>
+        <span class="spacer"></span>
+        <button value="cancel" formnovalidate>취소</button>
+        <button type="button" class="primary" id="scApply">적용</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 리플레이 -->
+  <dialog id="replayDlg">
+    <div class="range-head">
+      <h2 id="rpTitle">리플레이</h2>
+      <label class="chk small"><input type="checkbox" id="rpAll" /> 모든 카드 공개</label>
+      <button id="rpClose">닫기</button>
+    </div>
+    <div class="rp-body">
+      <div class="rp-table" id="rpTable"></div>
+      <div class="rp-side">
+        <div class="rp-ctrl">
+          <button id="rpFirst" title="처음">⏮</button><button id="rpPrev" title="이전 (←)">◀</button>
+          <span id="rpPos"></span>
+          <button id="rpNext" title="다음 (→)">▶</button><button id="rpLast" title="끝">⏭</button>
+          <button id="rpNextMine">다음 내 결정</button>
+        </div>
+        <div id="rpReview"></div>
+        <ol id="rpSteps" class="rp-steps"></ol>
+      </div>
+    </div>
+  </dialog>
+
   <script src="js/cards.js"></script>
   <script src="js/evaluator.js"></script>
   <script src="js/ranges.js"></script>
@@ -156,6 +207,8 @@
   <script src="js/engine.js"></script>
   <script src="js/strategy.js"></script>
   <script src="js/guide.js"></script>
+  <script src="js/review.js"></script>
   <script src="js/app.js"></script>
+  <script>if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');</script>
 </body>
 </html>
