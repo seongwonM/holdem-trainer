@@ -1,0 +1,17 @@
+{
+  "name": "holdem-trainer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "홀덤 트레이너 — 정적 앱 + 친구 플레이용 실시간 서버",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js",
+    "test": "node tests/run-tests.js && node tests/server-test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  }
+}

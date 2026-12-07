@@ -1,0 +1,9 @@
+# Render 블루프린트 — 대시보드에서 New → Blueprint → 이 저장소 선택
+services:
+  - type: web
+    name: holdem-trainer
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health

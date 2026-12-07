@@ -1,0 +1,452 @@
+/* 홀덤 트레이너 — 친구 플레이용 실시간 서버 (권위 서버)
+ *
+ * - 정적 파일(index.html, online.html …)도 같이 서비스 → 서버 주소 하나로 접속
+ * - WebSocket /ws : 방 만들기/입장, 액션, 채팅
+ * - 덱과 홀카드는 서버만 알고, 각 플레이어에게는 game.viewFor(pid) 만 전송
+ *
+ * 실행: npm install → npm start (PORT 환경변수, 기본 8787)
+ */
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+
+const ROOT = path.join(__dirname, '..');
+for (const f of ['cards', 'evaluator', 'ranges', 'equity', 'engine', 'strategy']) require(path.join(ROOT, 'js', f + '.js'));
+const H = globalThis.Holdem;
+const St = H.Strategy;
+
+const PORT = +process.env.PORT || 8787;
+const MAX_SEATS = 9;
+const DEFAULTS = { sb: 50, bb: 100, stack: 10000, ante: 0, mode: 'cash', levelHands: 10, actionTime: 30, botDelay: 900, nextDelay: 5000 };
+const STREET_KO = { preflop: '프리플랍', flop: '플랍', turn: '턴', river: '리버', showdown: '쇼다운' };
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+/* ───────── 정적 파일 ───────── */
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8',
+};
+const BLOCKED = /^\/(server|node_modules|tests|tools|\.git)(\/|$)|\/\.|package(-lock)?\.json$/;
+const server = http.createServer((req, res) => {
+  let url;
+  try { url = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch (e) { res.writeHead(400); return res.end(); }
+  if (url === '/health') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('ok ' + rooms.size); }
+  if (url === '/') url = '/index.html';
+  const file = path.normalize(path.join(ROOT, url));
+  if (!file.startsWith(ROOT + path.sep) || BLOCKED.test(url) || !MIME[path.extname(file)]) { res.writeHead(404); return res.end('not found'); }
+  fs.readFile(file, (err, data) => {
+    if (err) { res.writeHead(404); return res.end('not found'); }
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)], 'cache-control': 'no-cache' });
+    res.end(data);
+  });
+});
+
+/* ───────── 방 ───────── */
+const rooms = new Map();
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newCode() {
+  for (;;) {
+    let c = '';
+    for (let i = 0; i < 5; i++) c += CODE_CHARS[crypto.randomInt(CODE_CHARS.length)];
+    if (!rooms.has(c)) return c;
+  }
+}
+const token = () => crypto.randomBytes(16).toString('hex');
+const cleanName = (s) => String(s || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 12);
+const num = (v, lo, hi, d) => { v = Math.round(Number(v)); return isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d; };
+
+function createRoom() {
+  const room = {
+    code: newCode(), settings: Object.assign({}, DEFAULTS), seats: new Array(MAX_SEATS).fill(null),
+    host: 0, game: null, log: [], chat: [], timer: null, deadline: null, nextAt: null, status: '', lastActive: Date.now(),
+  };
+  rooms.set(room.code, room);
+  return room;
+}
+const humans = (room) => room.seats.filter((s) => s && !s.isBot);
+const seatOf = (room, ws) => room.seats.findIndex((s) => s && s.ws === ws);
+
+function addLog(room, text, cls) {
+  const l = { text, cls: cls || '' };
+  room.log.push(l);
+  if (room.log.length > 300) room.log.shift();
+  for (const s of room.seats) if (s && s.ws) send(s.ws, { t: 'log', line: l });
+}
+function send(ws, msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
+
+function publicSeats(room) {
+  return room.seats.map((s) => s && { name: s.name, isBot: s.isBot, profile: s.profile, connected: s.isBot || !!s.ws, away: !!s.away, left: !!s.left });
+}
+function broadcast(room) {
+  const g = room.game;
+  const base = {
+    t: 'state', code: room.code, host: room.host, settings: room.settings, seats: publicSeats(room), status: room.status,
+    started: !!g, timeLeft: room.deadline ? Math.max(0, room.deadline - Date.now()) : null,
+    nextIn: room.nextAt ? Math.max(0, room.nextAt - Date.now()) : null,
+  };
+  for (let pid = 0; pid < MAX_SEATS; pid++) {
+    const s = room.seats[pid];
+    if (!s || !s.ws) continue;
+    const view = g ? g.viewFor(pid) : null;
+    send(s.ws, Object.assign({}, base, { you: pid, view, needsRebuy: g ? !!g.players[pid].needsRebuy : false }));
+  }
+}
+
+/* ───────── 게임 ───────── */
+function buildGame(room) {
+  const S = room.settings;
+  const players = room.seats.map((s) => (s ? { name: s.name, stack: S.stack, isHuman: !s.isBot, profile: s.profile || 'gto' } : { name: '', stack: 0 }));
+  const g = new H.Game({ players, sb: S.sb, bb: S.bb, ante: S.ante, mode: S.mode, levelHands: S.levelHands, autoRebuy: true });
+  g.players.forEach((p, i) => { if (!room.seats[i]) p.out = true; });
+  g.on((ev) => onEvent(room, ev));
+  room.game = g;
+}
+
+// 진행 중 게임에 새 자리 활성화 (다음 핸드부터 참여)
+function activateSeat(room, pid) {
+  const g = room.game, s = room.seats[pid], S = room.settings;
+  if (!g) return;
+  const p = g.players[pid];
+  Object.assign(p, {
+    name: s.name, isHuman: !s.isBot, profile: s.profile || 'gto', stack: S.stack, buyIn: S.stack, invested: p.invested + S.stack,
+    out: false, needsRebuy: false, inHand: false, folded: true, cards: [], bet: 0, total: 0, place: null, lastAction: null, shown: false,
+  });
+}
+function freeSeat(room, pid) {
+  const s = room.seats[pid];
+  if (!s) return;
+  if (s.ws) send(s.ws, { t: 'kicked' });
+  room.seats[pid] = null;
+  if (room.game) { const p = room.game.players[pid]; p.out = true; p.needsRebuy = false; }
+  addLog(room, `${s.name} 퇴장`, 'log-note');
+  if (room.host === pid) {
+    const next = room.seats.findIndex((x) => x && !x.isBot && x.ws) >= 0 ? room.seats.findIndex((x) => x && !x.isBot && x.ws) : room.seats.findIndex((x) => x && !x.isBot);
+    room.host = next >= 0 ? next : 0;
+    if (next >= 0) addLog(room, `방장 → ${room.seats[next].name}`, 'log-note');
+  }
+}
+
+function onEvent(room, ev) {
+  const g = room.game;
+  const fmt = (x) => Math.round(x).toLocaleString('en-US');
+  const cs = (cards) => cards.map((c) => H.Cards.cardStr(c)).join(' ');
+  switch (ev.type) {
+    case 'handStart': addLog(room, `핸드 #${g.handNo} · 버튼 ${g.players[g.button].name} · ${fmt(g.sb)}/${fmt(g.bb)}${g.ante ? ' 앤티 ' + fmt(g.ante) : ''}`, 'log-hand'); break;
+    case 'action': {
+      const r = ev.rec, p = ev.player;
+      if (r.type === 'post' && r.blind === 'ANTE') break;
+      const t = r.type === 'post' ? `${r.blind} ${fmt(r.amount)}` : r.type === 'fold' ? '폴드' : r.type === 'check' ? '체크'
+        : r.type === 'call' ? `콜 ${fmt(r.amount)}` : `${r.type === 'bet' ? '벳' : '레이즈'} ${fmt(r.to)}`;
+      addLog(room, `${p.name}(${p.posLabel}) ${t}${r.allIn ? ' 올인' : ''}`);
+      break;
+    }
+    case 'street': addLog(room, `── ${STREET_KO[ev.street]}: ${cs(ev.board)} (팟 ${fmt(g.pot())})`, 'log-street'); break;
+    case 'refund': addLog(room, `${g.players[ev.pid].name}에게 콜되지 않은 ${fmt(ev.amount)} 반환`, 'log-note'); break;
+    case 'handEnd':
+      for (const p of g.players) if (p.shown) addLog(room, `${p.name}: ${cs(p.cards)} — ${p.handName}`);
+      for (const pot of ev.result.pots) addLog(room, `🏆 ${pot.winners.map((id) => g.players[id].name).join(', ')} ${fmt(pot.amount)}${pot.handName ? ' (' + pot.handName + ')' : ''}`, 'log-win');
+      break;
+    case 'level': addLog(room, `⬆ 블라인드 ${fmt(ev.sb)}/${fmt(ev.bb)}`, 'log-win'); break;
+    case 'eliminated': addLog(room, `${ev.player.name} 탈락${ev.place ? ` (${ev.place}위)` : ''}`, 'log-bad'); break;
+    case 'rebuy': addLog(room, `${ev.player.name} 리바이`, 'log-note'); break;
+    case 'gameOver': addLog(room, `🏁 우승: ${ev.winner.name}`, 'log-win'); break;
+  }
+}
+
+function clearTimer(room) { if (room.timer) clearTimeout(room.timer); room.timer = null; room.deadline = null; room.nextAt = null; }
+
+function safeAct(room, pid, type, amount) {
+  try { room.game.act(pid, type, amount); }
+  catch (e) {
+    log('act error', room.code, e.message);
+    try { const L = room.game.legal(room.game.players[pid]); room.game.act(pid, L.toCall > 0 ? 'fold' : 'check'); } catch (e2) { log('fallback fail', e2.message); }
+  }
+  advance(room);
+}
+
+function advance(room) {
+  clearTimer(room);
+  const g = room.game;
+  if (!g) { broadcast(room); return; }
+  room.lastActive = Date.now();
+  if (g.handOver) {
+    if (g.gameOver) { room.status = '게임 종료 — 방장이 새 게임을 시작할 수 있습니다'; broadcast(room); return; }
+    room.nextAt = Date.now() + room.settings.nextDelay;
+    room.timer = setTimeout(() => nextHand(room), room.settings.nextDelay);
+    broadcast(room);
+    return;
+  }
+  if (g.runoutPending) {
+    room.timer = setTimeout(() => { room.timer = null; g.dealNextStreet(); advance(room); }, 1200);
+    broadcast(room);
+    return;
+  }
+  const pid = g.toAct;
+  const p = g.players[pid], s = room.seats[pid];
+  if (!s || s.isBot) {
+    room.timer = setTimeout(() => {
+      room.timer = null;
+      const d = St.decide(g, p, { iters: 300 });
+      safeAct(room, pid, d.type, d.amount);
+    }, room.settings.botDelay);
+  } else {
+    const ms = s.left ? 300 : s.away ? 2500 : !s.ws ? Math.min(15000, room.settings.actionTime * 1000) : room.settings.actionTime * 1000;
+    room.deadline = Date.now() + ms;
+    room.timer = setTimeout(() => {
+      room.timer = null;
+      if (!s.left && !s.away) {
+        s.misses = (s.misses || 0) + 1;
+        if (s.misses >= 2) { s.away = true; addLog(room, `${s.name} 자리 비움 (자동 체크/폴드)`, 'log-note'); }
+        else addLog(room, `${s.name} 시간 초과`, 'log-note');
+      }
+      const L = g.legal(p);
+      safeAct(room, pid, L.toCall > 0 ? 'fold' : 'check');
+    }, ms);
+  }
+  broadcast(room);
+}
+
+function nextHand(room) {
+  clearTimer(room);
+  const g = room.game;
+  if (!g || g.gameOver) return;
+  // 떠난 자리 정리
+  room.seats.forEach((s, pid) => { if (s && s.left) freeSeat(room, pid); });
+  if (g.seated().length < 2) {
+    room.status = '플레이어가 2명 이상 필요합니다 (리바이하거나 친구·봇을 추가하세요)';
+    broadcast(room);
+    return;
+  }
+  room.status = '';
+  g.startHand();
+  advance(room);
+}
+
+function startGame(room) {
+  const n = room.seats.filter(Boolean).length;
+  if (n < 2) return '2명 이상 필요합니다 (봇 추가 가능)';
+  room.seats.forEach((s) => { if (s) { s.left = false; s.away = false; s.misses = 0; } });
+  buildGame(room);
+  addLog(room, `게임 시작 — ${n}명 · ${room.settings.mode === 'cash' ? '캐시' : '토너먼트'} · ${room.settings.sb}/${room.settings.bb} · 스택 ${room.settings.stack}`, 'log-hand');
+  nextHand(room);
+  return null;
+}
+
+/* ───────── 메시지 ───────── */
+function handle(ws, msg) {
+  const t = msg && msg.t;
+  if (t === 'ping') return send(ws, { t: 'pong' });
+
+  if (t === 'create') {
+    const name = cleanName(msg.name);
+    if (!name) return send(ws, { t: 'error', message: '이름을 입력하세요' });
+    detach(ws);
+    const room = createRoom();
+    const tk = token();
+    room.seats[0] = { name, token: tk, isBot: false, ws };
+    room.host = 0;
+    ws.room = room;
+    send(ws, { t: 'welcome', code: room.code, token: tk, you: 0 });
+    for (const l of room.log) send(ws, { t: 'log', line: l });
+    addLog(room, `${name}님이 방을 만들었습니다 (코드 ${room.code})`, 'log-note');
+    log('create', room.code, name);
+    broadcast(room);
+    return;
+  }
+
+  if (t === 'join') {
+    const room = rooms.get(String(msg.code || '').toUpperCase().trim());
+    if (!room) return send(ws, { t: 'error', message: '방을 찾을 수 없습니다 (서버가 재시작되면 방이 사라집니다)', fatal: true });
+    const name = cleanName(msg.name);
+    let pid = msg.token ? room.seats.findIndex((s) => s && s.token === msg.token) : -1;
+    // 같은 이름의 끊긴 자리 되찾기
+    if (pid < 0 && name) pid = room.seats.findIndex((s) => s && !s.isBot && !s.ws && s.name === name);
+    let rejoin = pid >= 0;
+    if (!rejoin) {
+      if (!name) return send(ws, { t: 'error', message: '이름을 입력하세요' });
+      if (room.seats.some((s) => s && s.name === name)) return send(ws, { t: 'error', message: '같은 이름이 이미 있습니다' });
+      if (room.game && room.settings.mode === 'tournament' && room.game.handNo > 0) return send(ws, { t: 'error', message: '토너먼트 진행 중에는 입장할 수 없습니다' });
+      pid = room.seats.findIndex((s) => !s);
+      if (pid < 0) return send(ws, { t: 'error', message: '자리가 꽉 찼습니다 (최대 9명)' });
+      room.seats[pid] = { name, token: token(), isBot: false };
+      if (room.game) activateSeat(room, pid);
+    }
+    const s = room.seats[pid];
+    detach(ws);
+    if (s.ws && s.ws !== ws) { send(s.ws, { t: 'kicked', message: '다른 곳에서 같은 자리로 접속했습니다' }); s.ws.room = null; }
+    s.ws = ws; s.left = false;
+    ws.room = room;
+    send(ws, { t: 'welcome', code: room.code, token: s.token, you: pid });
+    for (const l of room.log.slice(-120)) send(ws, { t: 'log', line: l });
+    for (const c of room.chat.slice(-30)) send(ws, { t: 'chat', from: c.from, text: c.text });
+    addLog(room, rejoin ? `${s.name} 재접속` : `${s.name} 입장${room.game ? ' (다음 핸드부터 참여)' : ''}`, 'log-note');
+    if (room.game && room.status && room.game.seated().length >= 2 && !room.timer && room.game.handOver && !room.game.gameOver) nextHand(room);
+    else broadcast(room);
+    return;
+  }
+
+  const room = ws.room;
+  if (!room) return send(ws, { t: 'error', message: '방에 입장하지 않았습니다' });
+  const me = seatOf(room, ws);
+  if (me < 0) return send(ws, { t: 'error', message: '자리 정보가 없습니다' });
+  const seat = room.seats[me];
+  const isHost = room.host === me;
+  room.lastActive = Date.now();
+
+  switch (t) {
+    case 'act': {
+      const g = room.game;
+      if (!g || g.handOver || g.runoutPending || g.toAct !== me) return send(ws, { t: 'error', message: '지금은 내 차례가 아닙니다' });
+      const type = ['fold', 'check', 'call', 'raise', 'allin'].includes(msg.type) ? msg.type : null;
+      if (!type) return send(ws, { t: 'error', message: '잘못된 액션' });
+      try { g.act(me, type, Number(msg.amount)); }
+      catch (e) { return send(ws, { t: 'error', message: e.message }); }
+      seat.misses = 0;
+      if (seat.away) { seat.away = false; addLog(room, `${seat.name} 복귀`, 'log-note'); }
+      advance(room);
+      return;
+    }
+    case 'back':
+      if (seat.away) { seat.away = false; seat.misses = 0; addLog(room, `${seat.name} 복귀`, 'log-note'); broadcast(room); }
+      return;
+    case 'away':
+      seat.away = true; addLog(room, `${seat.name} 자리 비움`, 'log-note'); broadcast(room);
+      return;
+    case 'rebuy': {
+      const g = room.game;
+      if (!g || !g.players[me].needsRebuy) return;
+      g.rebuy(me);
+      if (g.handOver && !room.timer && !g.gameOver) nextHand(room); else broadcast(room);
+      return;
+    }
+    case 'chat': {
+      const text = String(msg.text || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 200);
+      if (!text) return;
+      room.chat.push({ from: seat.name, text });
+      if (room.chat.length > 100) room.chat.shift();
+      for (const s of room.seats) if (s && s.ws) send(s.ws, { t: 'chat', from: seat.name, text });
+      return;
+    }
+    case 'leave': {
+      const g = room.game;
+      const inHand = g && !g.handOver && g.players[me].inHand && !g.players[me].folded;
+      seat.ws = null; ws.room = null;
+      if (inHand) { seat.left = true; addLog(room, `${seat.name} 나가는 중 (이번 핸드 자동 폴드)`, 'log-note'); if (g.toAct === me) advance(room); else broadcast(room); }
+      else { freeSeat(room, me); broadcast(room); }
+      return;
+    }
+  }
+
+  // ── 방장 전용 ──
+  if (!isHost) return send(ws, { t: 'error', message: '방장만 할 수 있습니다' });
+  switch (t) {
+    case 'settings': {
+      if (room.game && !room.game.gameOver) return send(ws, { t: 'error', message: '게임 중에는 바꿀 수 없습니다' });
+      const s = msg.settings || {}, S = room.settings;
+      S.bb = num(s.bb, 2, 1e6, S.bb);
+      S.sb = num(s.sb, 1, S.bb - 1, Math.floor(S.bb / 2));
+      S.ante = num(s.ante, 0, S.bb, 0);
+      S.stack = num(s.stack, S.bb * 5, S.bb * 1000, S.stack);
+      S.mode = s.mode === 'tournament' ? 'tournament' : 'cash';
+      S.levelHands = num(s.levelHands, 2, 100, S.levelHands);
+      S.actionTime = num(s.actionTime, 5, 120, S.actionTime);
+      S.botDelay = num(s.botDelay, 0, 5000, S.botDelay);
+      broadcast(room);
+      return;
+    }
+    case 'addBot': {
+      const pid = room.seats.findIndex((s) => !s);
+      if (pid < 0) return send(ws, { t: 'error', message: '자리가 꽉 찼습니다' });
+      const profile = St.PROFILES[msg.profile] ? msg.profile : 'gto';
+      const used = new Set(room.seats.filter(Boolean).map((s) => s.name));
+      let k = 1;
+      while (used.has('봇' + k)) k++;
+      room.seats[pid] = { name: '봇' + k, isBot: true, profile };
+      if (room.game) {
+        if (room.settings.mode === 'tournament' && room.game.handNo > 0 && !room.game.gameOver) { room.seats[pid] = null; return send(ws, { t: 'error', message: '토너먼트 중에는 추가할 수 없습니다' }); }
+        activateSeat(room, pid);
+      }
+      addLog(room, `봇${k}(${St.PROFILES[profile].short}) 추가`, 'log-note');
+      if (room.game && room.status && room.game.seated().length >= 2 && room.game.handOver && !room.game.gameOver) nextHand(room);
+      else broadcast(room);
+      return;
+    }
+    case 'kick': {
+      const pid = num(msg.pid, 0, MAX_SEATS - 1, -1);
+      if (pid === me || !room.seats[pid]) return;
+      const g = room.game;
+      if (g && !g.handOver && g.players[pid].inHand && !g.players[pid].folded) {
+        room.seats[pid].left = true;
+        if (room.seats[pid].ws) { send(room.seats[pid].ws, { t: 'kicked' }); room.seats[pid].ws.room = null; room.seats[pid].ws = null; }
+        if (g.toAct === pid) advance(room); else broadcast(room);
+      } else { freeSeat(room, pid); broadcast(room); }
+      return;
+    }
+    case 'start': {
+      if (room.game && !room.game.gameOver) return send(ws, { t: 'error', message: '이미 진행 중입니다' });
+      const err = startGame(room);
+      if (err) send(ws, { t: 'error', message: err });
+      return;
+    }
+    case 'stop': {
+      if (!room.game) return;
+      clearTimer(room);
+      room.game = null; room.status = '';
+      addLog(room, '방장이 게임을 종료했습니다', 'log-note');
+      broadcast(room);
+      return;
+    }
+  }
+}
+
+function detach(ws) {
+  const room = ws.room;
+  if (!room) return;
+  const pid = seatOf(room, ws);
+  if (pid >= 0) {
+    room.seats[pid].ws = null;
+    addLog(room, `${room.seats[pid].name} 연결 끊김`, 'log-note');
+    const g = room.game;
+    if (g && !g.handOver && g.toAct === pid) advance(room); // 타이머를 짧게
+    else broadcast(room);
+  }
+  ws.room = null;
+}
+
+/* ───────── WebSocket ───────── */
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
+wss.on('connection', (ws) => {
+  ws.alive = true;
+  ws.on('pong', () => (ws.alive = true));
+  ws.on('message', (data) => {
+    ws.alive = true;
+    let msg;
+    try { msg = JSON.parse(data); } catch (e) { return; }
+    try { handle(ws, msg); } catch (e) { log('handle error', e); send(ws, { t: 'error', message: '서버 오류: ' + e.message }); }
+  });
+  ws.on('close', () => detach(ws));
+});
+// 죽은 연결 정리 + 오래 빈 방 삭제
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.alive) { ws.terminate(); continue; }
+    ws.alive = false;
+    try { ws.ping(); } catch (e) { /* 무시 */ }
+  }
+  const now = Date.now();
+  for (const [code, room] of rooms) {
+    if (!humans(room).some((s) => s.ws) && now - room.lastActive > 30 * 60 * 1000) {
+      clearTimer(room);
+      rooms.delete(code);
+      log('room expired', code);
+    }
+  }
+}, 30000).unref();
+
+if (require.main === module) {
+  server.listen(PORT, () => log(`홀덤 서버 http://localhost:${PORT}  (온라인: /online.html)`));
+}
+module.exports = { server, rooms, wss };
