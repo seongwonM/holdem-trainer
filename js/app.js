@@ -51,6 +51,9 @@
   let scenario = null;  // 상황 재현 {hand, pos, board, stackBB, repeat}
   const SESSION = 'holdemTrainer.session.v1';
   const Rv = H.Review;
+  const WS = window.WorkSkin && window.WorkSkin.on ? window.WorkSkin : null;  // 업무 모드 스킨
+  const W = WS ? WS.wt : (x) => x;
+  let panicPaused = false;
 
   const human = () => game && game.players.find((p) => p.isHuman);
   const fmt = (x) => {
@@ -66,6 +69,14 @@
   function schedule(fn, ms) {
     const g = gen;
     setTimeout(() => { if (g === gen && !paused) fn(); }, ms);
+  }
+  // 일시정지 해제: 멈춰 있던 예약은 gen 으로 무효화하고 다시 진행
+  function resume() {
+    paused = false;
+    gen++;
+    $('btnPause').textContent = '일시정지';
+    if (!game) return;
+    if (game.handOver) { render(); if (S.autoNext && !game.gameOver) schedule(startNext, 600); } else step();
   }
 
   /* ───────── 카드 HTML ───────── */
@@ -343,7 +354,7 @@
   function appendLogEl(cls, text) {
     const el = document.createElement('div');
     el.className = 'log-line ' + (cls || '');
-    el.textContent = text;
+    el.textContent = W(text);
     const box = $('log');
     box.appendChild(el);
     while (box.childNodes.length > 600) box.removeChild(box.firstChild);
@@ -355,7 +366,7 @@
   function render() {
     if (!game) return;
     renderTop();
-    renderTable();
+    if (WS) renderSheet(); else renderTable();
     renderActionBar();
     renderGuide();
   }
@@ -363,7 +374,8 @@
   function renderTop() {
     const lvl = game.cfg.mode === 'tournament' ? ` · 레벨 <b>${game.level + 1}</b> (다음 상승까지 ${game.cfg.levelHands - ((game.handNo - 1) % game.cfg.levelHands)}핸드)` : '';
     $('topInfo').innerHTML = `핸드 <b>#${game.handNo}</b> · 블라인드 <b>${game.sb.toLocaleString()}/${game.bb.toLocaleString()}</b>${game.ante ? ` · 앤티 <b>${game.ante.toLocaleString()}</b>${game.cfg.bbAnte ? '(BB)' : ''}` : ''}${lvl}`;
-    if (scenario) $('topInfo').innerHTML += ` · <b class="sc-on">🎯 상황 연습${scenario.repeat ? ' (반복)' : ''}</b>`;
+    if (scenario) $('topInfo').innerHTML += ` · <b class="sc-on">${WS ? '가상 분석 적용' : '🎯 상황 연습'}${scenario.repeat ? ' (반복)' : ''}</b>`;
+    if (WS) $('topInfo').innerHTML = W($('topInfo').innerHTML);
     $('modePractice').classList.toggle('on', S.uiMode === 'practice');
     $('modeGuide').classList.toggle('on', S.uiMode === 'guide');
   }
@@ -464,6 +476,33 @@
     } else banner.classList.add('hidden');
   }
 
+  // 업무 모드: 테이블 대신 시트
+  function renderSheet() {
+    const me = human();
+    const mine = isMyTurn() && !paused;
+    const L = mine ? game.legal(me) : null;
+    let formula = '';
+    if (mine) formula = `=결재대기(합계 ${fmt(game.pot())}, 요청 ${fmt(L.toCall)}, 잔액 ${fmt(me.stack)})`;
+    else if (!game.handNo) formula = '';
+    else if (game.handOver) formula = game.gameOver ? '=최종마감()' : '=정산완료()';
+    else if (paused) formula = '=일시정지()';
+    else if (game.runoutPending) formula = '=자동집계()';
+    else { const p = game.players[game.toAct]; formula = p ? `=처리중("${p.name}")` : ''; }
+    const extra = [];
+    if (scenario) extra.push([{ v: '가상 분석', cls: 'hl' }, { v: [scenario.hand, scenario.pos, scenario.board].filter(Boolean).join(' · ') || '조건 지정', span: 3 }]);
+    if (game.gameOver) { const w = game.players.find((p) => !p.out); extra.push([{ v: '최종', cls: 'hl' }, { v: (w ? w.name : '') + (me && me.place ? ` · 내 순위 ${me.place}위` : ''), span: 3 }]); }
+    if (game.cfg.mode === 'tournament') extra.push([{ v: '단위 단계' }, { v: `${game.level + 1}단계 · 다음 상향까지 ${game.cfg.levelHands - ((game.handNo - 1) % game.cfg.levelHands)}건`, span: 3 }]);
+    $('sheetView').innerHTML = WS.gameSheet(game, {
+      me: me ? me.id : -1, fmt,
+      faceUp: (p) => S.showBotCards && (!p.folded || game.handOver),
+      net: (p) => p.net || 0,
+      tag: (p) => (!p.isHuman && p.profile && p.profile !== 'gto' ? ' · ' + (St.PROFILES[p.profile] || St.PROFILES.gto).short : ''),
+      toCall: L ? L.toCall : null, formula, extraRows: extra.length ? extra : null,
+    });
+    WS.status(paused ? '일시정지' : mine ? '입력' : game.handOver ? '준비' : '계산 중…',
+      `평균: ${fmt(game.bb)}  개수: ${game.players.filter((p) => p.inHand).length}  합계: ${me ? fmt(me.stack) : 0}`);
+  }
+
   function presetList(L) {
     const pot = game.pot();
     const bb = game.bb;
@@ -491,7 +530,7 @@
       $('btnNext').classList.toggle('hidden', !!needRebuy || game.gameOver);
       $('btnRebuy').classList.toggle('hidden', !needRebuy);
       $('btnSpectate').classList.toggle('hidden', !needRebuy);
-      $('btnRebuy').textContent = me ? `리바이 (+${fmt(me.buyIn)})` : '리바이';
+      $('btnRebuy').textContent = W(me ? `리바이 (+${fmt(me.buyIn)})` : '리바이');
     }
     renderStatus();
     if (over) return;
@@ -502,18 +541,18 @@
     if (!mine) { $('presets').innerHTML = ''; $('raiseSlider').disabled = true; $('raiseInput').disabled = true; return; }
     const L = game.legal(me);
     $('btnFold').disabled = L.toCall === 0;
-    $('btnCall').innerHTML = (L.toCall > 0 ? `콜 ${fmt(L.toCall)}` : '체크') + ' <kbd>C</kbd>';
+    $('btnCall').innerHTML = W(L.toCall > 0 ? `콜 ${fmt(L.toCall)}` : '체크') + ' <kbd>C</kbd>';
     raiseVal = Math.max(L.minTo, Math.min(L.maxTo, raiseVal));
     $('btnRaise').disabled = !L.canRaise;
     $('btnAllin').disabled = !L.canRaise && L.toCall === 0;
-    $('btnAllin').innerHTML = `올인 ${fmt(L.maxTo)} <kbd>A</kbd>`;
-    $('btnRaise').innerHTML = (raiseVal >= L.maxTo ? '올인' : `${L.isBet ? '벳' : '레이즈'} ${fmt(raiseVal)}`) + ' <kbd>R</kbd>';
+    $('btnAllin').innerHTML = W(`올인 ${fmt(L.maxTo)}`) + ' <kbd>A</kbd>';
+    $('btnRaise').innerHTML = W(raiseVal >= L.maxTo ? '올인' : `${L.isBet ? '벳' : '레이즈'} ${fmt(raiseVal)}`) + ' <kbd>R</kbd>';
     const sl = $('raiseSlider'), inp = $('raiseInput');
     sl.disabled = inp.disabled = !L.canRaise;
     sl.min = inp.min = L.minTo; sl.max = inp.max = L.maxTo; sl.step = 1;
     sl.value = raiseVal;
     if (document.activeElement !== inp) inp.value = raiseVal;
-    $('presets').innerHTML = L.canRaise ? presetList(L).map(([lab, v]) => `<button data-v="${v}">${lab}</button>`).join('') : '';
+    $('presets').innerHTML = L.canRaise ? presetList(L).map(([lab, v]) => `<button data-v="${v}">${W(lab)}</button>`).join('') : '';
     // 가이드 모드: 추천 액션 버튼 강조
     if (S.uiMode === 'guide' && humanAdvice) {
       const a = humanAdvice;
@@ -538,7 +577,7 @@
       s = p ? `${esc(p.name)}(${p.posLabel}) 생각 중…` : '';
       if (me && me.inHand && me.folded) s += ' · 이번 핸드는 폴드했습니다';
     }
-    $('statusText').innerHTML = s;
+    $('statusText').innerHTML = W(s);
   }
 
   /* ───────── 가이드 패널 ───────── */
@@ -580,7 +619,7 @@
       }
       html += `<div class="guide-empty">${BASICS}</div>`;
     }
-    box.innerHTML = html;
+    box.innerHTML = W(html);
     const rv = $('btnReveal');
     if (rv) rv.onclick = revealHint;
     box.querySelectorAll('[data-chart]').forEach((a) => (a.onclick = () => openRange(a.dataset.chart, a.dataset.hand)));
@@ -625,6 +664,7 @@
         <span class="net ${net > 0 ? 'pos-net' : net < 0 ? 'neg-net' : ''}">${net > 0 ? '+' : ''}${fmt(net)}</span></summary>
         <div class="hist-act"><button data-replay="${h.handNo}">▶ 리플레이·리뷰</button> <button data-copy="${h.handNo}">복사</button></div>${lines}</details>`;
     }).join('') : '<p class="muted">아직 기록이 없습니다.</p>';
+    if (WS) $('tab-history').innerHTML = W($('tab-history').innerHTML);
     if (hs.length) $('tab-history').insertAdjacentHTML('afterbegin', `<div class="hist-tools"><button id="btnExport">전체 핸드 히스토리 내보내기 (.txt)</button> <span class="muted small">최근 ${game.history.length}핸드</span></div>`);
   }
 
@@ -660,7 +700,7 @@
       html += `<h4 style="margin:14px 0 6px">최근 다르게 플레이한 지점</h4>`;
       html += s.mistakes.map((m) => `<div class="g-sec small"><b>#${m.handNo} ${m.street}</b> ${esc(m.hand)} @ ${esc(m.pos)}<br><span class="muted">${esc(m.situation)}</span><br>내 선택: <span class="log-bad">${esc(m.did)}</span> · 권장: <span class="log-good">${esc(m.rec)}</span>${m.evLoss ? ` · EV 손실 ≈ ${m.evLoss.toFixed(1)}BB` : ''} <a data-replay="${m.handNo}">리플레이</a></div>`).join('');
     }
-    $('tab-stats').innerHTML = html;
+    $('tab-stats').innerHTML = W(html);
     bindGraph();
   }
 
@@ -1036,11 +1076,13 @@
     $('presets').onclick = (e) => { const v = e.target.dataset && e.target.dataset.v; if (v) { raiseVal = +v; renderActionBar(); } };
     $('tabs').onclick = (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); };
     $('btnPause').onclick = () => {
-      paused = !paused;
-      $('btnPause').textContent = paused ? '계속' : '일시정지';
-      if (!paused) { if (game.handOver) { render(); if (S.autoNext) schedule(startNext, 600); } else step(); }
-      else render();
+      if (paused) { panicPaused = false; resume(); return; }
+      paused = true;
+      clearTimer();
+      $('btnPause').textContent = '계속';
+      render();
     };
+    $('lnkWork').onclick = (e) => { if (window.WorkSkin) { e.preventDefault(); window.WorkSkin.toggle(!WS); } };
     for (const b of [$('modePractice'), $('modeGuide')]) b.onclick = () => {
       S.uiMode = b.dataset.mode; saveSettings();
       if (isMyTurn()) {
@@ -1132,6 +1174,13 @@
   /* ───────── 시작 ───────── */
   buildRangeSelect();
   bind();
+  // 업무 모드: ` / Esc 로 가짜 실적표 — 그동안 게임 일시정지
+  if (WS) WS.mount({
+    onPanic(on) {
+      if (on) { if (!paused) { paused = true; panicPaused = true; clearTimer(); render(); } }
+      else if (panicPaused) { panicPaused = false; resume(); }
+    },
+  });
   document.body.classList.toggle('four', !!S.fourColor);
   if (!restoreSession()) newGame();
   window.addEventListener('pagehide', () => { if (game && game.handOver) saveSession(); });

@@ -96,10 +96,12 @@
     setTimeout(renderStatus, 2500);
   }
 
+  const WS = window.WorkSkin && window.WorkSkin.on ? window.WorkSkin : null;
+  const W = WS ? WS.wt : (x) => x;
   function logLine(l) {
     const el = document.createElement('div');
     el.className = 'log-line ' + (l.cls || '');
-    el.textContent = l.text;
+    el.textContent = W(l.text);
     const box = $('log');
     box.appendChild(el);
     while (box.childNodes.length > 400) box.removeChild(box.firstChild);
@@ -128,6 +130,7 @@
     const started = st.started && st.view;
     $('roomPanel').classList.toggle('hidden', !!started);
     $('tableWrap').classList.toggle('hidden', !started);
+    $('sheetView').classList.toggle('hidden', !started);
     $('actionBar').classList.toggle('hidden', !started);
     if (!started) renderRoom();
     else {
@@ -147,7 +150,7 @@
     renderPeople();
     clearInterval(tick);
     if (deadline || nextAt) tick = setInterval(() => { renderStatus(); renderTimerBar(); }, 250);
-    document.title = myTurn() ? '▶ 내 차례 — 홀덤' : '홀덤 트레이너 · 친구와 플레이';
+    document.title = WS ? (myTurn() ? '* ' : '') + 'Q4_실적취합_v3 - 스프레드시트' : myTurn() ? '▶ 내 차례 — 홀덤' : '홀덤 트레이너 · 친구와 플레이';
   }
 
   function renderTop() {
@@ -251,6 +254,18 @@
       }
     });
     $('seats').innerHTML = html;
+    if (WS) {
+      const mp = myP();
+      $('sheetView').innerHTML = WS.gameSheet(v, {
+        me, fmt, skip: (p) => !st.seats[p.id],
+        net: (p) => (v.handOver && p.inHand && p.won != null ? p.won - p.total : 0),
+        tag: (p) => (st.seats[p.id] && st.seats[p.id].isBot ? ' · 담당' : ''),
+        note: (p) => { const s = st.seats[p.id]; return !s ? '' : !s.isBot && !s.connected ? '연결 끊김' : s.away ? '자리 비움' : ''; },
+        toCall: myTurn() ? v.legal.toCall : null,
+        formula: myTurn() ? `=결재대기(합계 ${fmt(v.pot)}, 요청 ${fmt(v.legal.toCall)}, 잔액 ${fmt(mp.stack)})` : v.handOver ? '=정산완료()' : '=처리중()',
+      });
+      WS.status(myTurn() ? '입력' : v.handOver ? '준비' : '계산 중…', `개수: ${v.players.filter((p) => p.inHand).length}  합계: ${mp ? fmt(mp.stack) : 0}`);
+    }
     renderTimerBar();
     let b = '';
     for (let i = 0; i < 5; i++) b += cardHTML(v.board[i]);
@@ -300,12 +315,12 @@
     if (!mine) { $('presets').innerHTML = ''; $('raiseSlider').disabled = $('raiseInput').disabled = true; return; }
     const L = v.legal;
     $('btnFold').disabled = L.toCall === 0;
-    $('btnCall').innerHTML = (L.toCall > 0 ? `콜 ${fmt(L.toCall)}` : '체크') + ' <kbd>C</kbd>';
+    $('btnCall').innerHTML = W(L.toCall > 0 ? `콜 ${fmt(L.toCall)}` : '체크') + ' <kbd>C</kbd>';
     raiseVal = Math.max(L.minTo, Math.min(L.maxTo, raiseVal));
     $('btnRaise').disabled = !L.canRaise;
     $('btnAllin').disabled = !L.canRaise && L.toCall === 0;
-    $('btnAllin').innerHTML = `올인 ${fmt(L.maxTo)} <kbd>A</kbd>`;
-    $('btnRaise').innerHTML = (raiseVal >= L.maxTo ? '올인' : `${L.isBet ? '벳' : '레이즈'} ${fmt(raiseVal)}`) + ' <kbd>R</kbd>';
+    $('btnAllin').innerHTML = W(`올인 ${fmt(L.maxTo)}`) + ' <kbd>A</kbd>';
+    $('btnRaise').innerHTML = W(raiseVal >= L.maxTo ? '올인' : `${L.isBet ? '벳' : '레이즈'} ${fmt(raiseVal)}`) + ' <kbd>R</kbd>';
     const sl = $('raiseSlider'), inp = $('raiseInput');
     sl.disabled = inp.disabled = !L.canRaise;
     sl.min = inp.min = L.minTo; sl.max = inp.max = L.maxTo; sl.step = 1;
@@ -335,7 +350,7 @@
       if (mp && mp.inHand && mp.folded) s += ' · 이번 핸드는 폴드했습니다';
       if (mp && !mp.inHand && !mp.out) s += ' · 다음 핸드부터 참여';
     }
-    $('statusText').innerHTML = s;
+    $('statusText').innerHTML = W(s);
   }
 
   /* ───────── 입력 ───────── */
@@ -499,6 +514,8 @@
   $('btnAuth').onclick = doAuth;
   $('inPw').onkeydown = (e) => { if (e.key === 'Enter') doAuth(); };
   $('btnLogout').onclick = async () => { await Net.logout(); account = null; acctMode = 'guest'; renderAccount(); };
+  if (WS) WS.mount();
+  $('btnWork').onclick = () => window.WorkSkin && window.WorkSkin.toggle(!WS);
   initAccount();
   connect();
 })();

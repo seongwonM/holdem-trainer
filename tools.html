@@ -7,8 +7,10 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <meta name="theme-color" content="#0f1419" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <script>(function(){try{var q=new URLSearchParams(location.search).get('work');if(q==='1')sessionStorage.setItem('holdemWork','1');if(q==='0')sessionStorage.removeItem('holdemWork');if(sessionStorage.getItem('holdemWork')){document.documentElement.classList.add('work');document.title='Q4_실적취합_v3 - 스프레드시트';}}catch(e){}})();</script>
   <link rel="stylesheet" href="css/style.css" />
   <link rel="stylesheet" href="css/tools.css" />
+  <link rel="stylesheet" href="css/work-skin.css" />
 </head>
 <body class="tools four">
   <header class="topbar">
@@ -104,6 +106,7 @@
   </main>
 
   <script src="js/cards.js"></script>
+  <script src="js/worksheet.js"></script>
   <script src="js/evaluator.js"></script>
   <script src="js/ranges.js"></script>
   <script src="js/equity.js"></script>
@@ -114,5 +117,6 @@
   <script src="js/data/pf-equity.js"></script>
   <script src="js/tools.js"></script>
   <script>if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');</script>
+  <script>WorkSkin.mount();</script>
 </body>
 </html>

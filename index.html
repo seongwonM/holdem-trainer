@@ -7,29 +7,32 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <meta name="theme-color" content="#0f1419" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <script>(function(){try{var q=new URLSearchParams(location.search).get('work');if(q==='1')sessionStorage.setItem('holdemWork','1');if(q==='0')sessionStorage.removeItem('holdemWork');if(sessionStorage.getItem('holdemWork')){document.documentElement.classList.add('work');document.title='Q4_실적취합_v3 - 스프레드시트';}}catch(e){}})();</script>
   <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/work-skin.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">♠ 홀덤 트레이너</div>
     <div class="info" id="topInfo"></div>
     <div class="mode-switch" role="group" aria-label="모드">
-      <button data-mode="practice" id="modePractice">연습 모드</button>
-      <button data-mode="guide" id="modeGuide">가이드 모드</button>
+      <button data-mode="practice" id="modePractice" data-w="직접 검토">연습 모드</button>
+      <button data-mode="guide" id="modeGuide" data-w="검토 의견 자동">가이드 모드</button>
     </div>
     <div class="top-actions">
-      <a href="online.html" id="lnkOnline" class="btn-link" title="친구와 같은 테이블에서 실시간 플레이">친구와 플레이</a>
-      <a href="tools.html" class="btn-link" title="프리플랍·C벳 드릴, 승률 계산기, 푸시/폴드, ICM">연습 도구</a>
-      <a href="work.html" class="btn-link" title="스프레드시트처럼 보이는 화면 (` 또는 Esc = 가짜 실적표)">업무 모드</a>
-      <button id="btnScenario" title="핸드·포지션·보드·스택을 지정해 반복 연습">상황 연습</button>
-      <button id="btnRanges" title="프리플랍 GTO 차트">레인지 차트</button>
+      <a href="online.html" id="lnkOnline" class="btn-link" title="친구와 같은 테이블에서 실시간 플레이" data-w="공유 통합문서" data-w-title="공유 통합문서">친구와 플레이</a>
+      <a href="tools.html" class="btn-link" title="프리플랍·C벳 드릴, 승률 계산기, 푸시/폴드, ICM" data-w="분석 도구" data-w-title="분석 도구">연습 도구</a>
+      <a href="index.html?work=1" id="lnkWork" class="btn-link" title="스프레드시트처럼 보이는 화면 (` 또는 Esc = 가짜 실적표)" data-w="기본 보기" data-w-title="기본 보기로 전환">업무 모드</a>
+      <button id="btnScenario" title="핸드·포지션·보드·스택을 지정해 반복 연습" data-w="가상 분석" data-w-title="가상 분석">상황 연습</button>
+      <button id="btnRanges" title="프리플랍 GTO 차트" data-w="기준표" data-w-title="기준표">레인지 차트</button>
       <button id="btnPause">일시정지</button>
-      <button id="btnSettings" class="primary">설정 / 새 게임</button>
+      <button id="btnSettings" class="primary" data-w="옵션 / 새 문서">설정 / 새 게임</button>
     </div>
   </header>
 
   <main class="layout">
     <section class="table-area">
+      <div class="sheet-view" id="sheetView"></div>
       <div class="table-wrap" id="tableWrap">
         <div class="felt">
           <div class="center">
@@ -46,11 +49,11 @@
         <div class="status" id="statusText"></div>
         <div class="controls" id="controls">
           <div class="btn-row">
-            <button class="act fold" id="btnFold">폴드 <kbd>F</kbd></button>
+            <button class="act fold" id="btnFold" data-w="반려 <kbd>F</kbd>">폴드 <kbd>F</kbd></button>
             <button class="act call" id="btnCall">체크 <kbd>C</kbd></button>
             <button class="act raise" id="btnRaise">레이즈 <kbd>R</kbd></button>
             <button class="act allin" id="btnAllin">올인 <kbd>A</kbd></button>
-            <button class="act hint" id="btnHint">힌트 <kbd>H</kbd></button>
+            <button class="act hint" id="btnHint" data-w="검토 의견 <kbd>H</kbd>">힌트 <kbd>H</kbd></button>
           </div>
           <div class="sizing">
             <div class="presets" id="presets"></div>
@@ -59,19 +62,19 @@
           </div>
         </div>
         <div class="next-row hidden" id="nextRow">
-          <button class="act next" id="btnNext">다음 핸드 <kbd>Space</kbd></button>
+          <button class="act next" id="btnNext" data-w="다음 건 <kbd>Space</kbd>">다음 핸드 <kbd>Space</kbd></button>
           <button class="act" id="btnRebuy">리바이</button>
-          <button class="act" id="btnSpectate">관전 계속</button>
+          <button class="act" id="btnSpectate" data-w="열람만 계속">관전 계속</button>
         </div>
       </div>
     </section>
 
     <aside class="side">
       <nav class="tabs" id="tabs">
-        <button data-tab="guide" class="active">가이드</button>
-        <button data-tab="log">로그</button>
-        <button data-tab="history">핸드 기록</button>
-        <button data-tab="stats">통계</button>
+        <button data-tab="guide" class="active" data-w="검토 의견">가이드</button>
+        <button data-tab="log" data-w="변경이력">로그</button>
+        <button data-tab="history" data-w="건별 이력">핸드 기록</button>
+        <button data-tab="stats" data-w="요약">통계</button>
       </nav>
       <div class="tab-body" id="tab-guide"></div>
       <div class="tab-body hidden" id="tab-log"><div id="log"></div></div>
@@ -202,6 +205,7 @@
   </dialog>
 
   <script src="js/cards.js"></script>
+  <script src="js/worksheet.js"></script>
   <script src="js/evaluator.js"></script>
   <script src="js/ranges.js"></script>
   <script src="js/equity.js"></script>

@@ -8,8 +8,10 @@
   <meta name="theme-color" content="#0f1419" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <script src="js/online-config.js"></script>
+  <script>(function(){try{var q=new URLSearchParams(location.search).get('work');if(q==='1')sessionStorage.setItem('holdemWork','1');if(q==='0')sessionStorage.removeItem('holdemWork');if(sessionStorage.getItem('holdemWork')){document.documentElement.classList.add('work');document.title='Q4_실적취합_v3 - 스프레드시트';}}catch(e){}})();</script>
   <link rel="stylesheet" href="css/style.css" />
   <link rel="stylesheet" href="css/online.css" />
+  <link rel="stylesheet" href="css/work-skin.css" />
 </head>
 <body class="online four">
   <header class="topbar">
@@ -17,8 +19,9 @@
     <div class="info" id="topInfo"></div>
     <div class="top-actions">
       <span class="conn" id="conn"></span>
-      <a href="profile.html" class="btn-link hidden" id="profileLink">내 기록</a>
-      <a href="index.html" class="btn-link">혼자 연습</a>
+      <a href="profile.html" class="btn-link hidden" id="profileLink" data-w="내 실적">내 기록</a>
+      <button id="btnWork" data-w="기본 보기">업무 모드</button>
+      <a href="index.html" class="btn-link" data-w="개인 시트">혼자 연습</a>
       <button id="btnLeave" class="hidden">나가기</button>
     </div>
   </header>
@@ -26,7 +29,7 @@
   <!-- 로비 -->
   <section class="lobby" id="lobby">
     <div class="lobby-card">
-      <h2>친구와 같은 테이블에서 플레이</h2>
+      <h2 data-w="공유 통합문서">친구와 같은 테이블에서 플레이</h2>
       <div class="acct">
         <div id="acctIn" class="acct-in hidden">👤 <b id="acctName"></b> 로그인됨 · <a href="profile.html">내 기록</a> <button id="btnLogout" class="small-btn">로그아웃</button></div>
         <div id="acctOut">
@@ -41,7 +44,7 @@
         </div>
       </div>
       <div class="lobby-row">
-        <button class="primary" id="btnCreate">방 만들기</button>
+        <button class="primary" id="btnCreate" data-w="새 공유 문서 만들기">방 만들기</button>
       </div>
       <div class="lobby-or">또는 초대 코드로 입장</div>
       <div class="lobby-row">
@@ -95,6 +98,7 @@
       </div>
 
       <!-- 테이블 -->
+      <div class="sheet-view hidden" id="sheetView"></div>
       <div class="table-wrap hidden" id="tableWrap">
         <div class="felt">
           <div class="center">
@@ -111,7 +115,7 @@
         <div class="status" id="statusText"></div>
         <div class="controls" id="controls">
           <div class="btn-row">
-            <button class="act fold" id="btnFold">폴드 <kbd>F</kbd></button>
+            <button class="act fold" id="btnFold" data-w="반려 <kbd>F</kbd>">폴드 <kbd>F</kbd></button>
             <button class="act call" id="btnCall">체크 <kbd>C</kbd></button>
             <button class="act raise" id="btnRaise">레이즈 <kbd>R</kbd></button>
             <button class="act allin" id="btnAllin">올인 <kbd>A</kbd></button>
@@ -124,7 +128,7 @@
         </div>
         <div class="next-row hidden" id="nextRow">
           <button class="act next" id="btnRebuy">리바이</button>
-          <button class="act" id="btnBack">자리 복귀</button>
+          <button class="act" id="btnBack" data-w="업무 복귀">자리 복귀</button>
           <button class="act" id="btnAway">자리 비움</button>
         </div>
       </div>
@@ -132,9 +136,9 @@
 
     <aside class="side">
       <nav class="tabs" id="tabs">
-        <button data-tab="log" class="active">로그</button>
-        <button data-tab="chat">채팅 <span class="badge hidden" id="chatBadge"></span></button>
-        <button data-tab="people">참가자</button>
+        <button data-tab="log" class="active" data-w="변경이력">로그</button>
+        <button data-tab="chat" data-w="메모 <span class=&quot;badge hidden&quot; id=&quot;chatBadge&quot;></span>">채팅 <span class="badge hidden" id="chatBadge"></span></button>
+        <button data-tab="people" data-w="담당자">참가자</button>
       </nav>
       <div class="tab-body" id="tab-log"><div id="log"></div></div>
       <div class="tab-body hidden" id="tab-chat">
@@ -153,12 +157,13 @@
   </main>
 
   <script src="js/cards.js"></script>
+  <script src="js/worksheet.js"></script>
   <script src="js/evaluator.js"></script>
   <script src="js/ranges.js"></script>
   <script src="js/equity.js"></script>
   <script src="js/engine.js"></script>
   <script src="js/strategy.js"></script>
-    <script src="js/net.js"></script>
+  <script src="js/net.js"></script>
   <script src="js/online.js"></script>
   <script>if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');</script>
 </body>

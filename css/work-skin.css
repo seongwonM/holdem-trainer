@@ -1,0 +1,140 @@
+/* 업무 모드 스킨: html.work 일 때만 적용 — 같은 화면을 스프레드시트처럼 */
+html.work {
+  --bg: #ffffff; --panel: #f8f8f8; --panel2: #f2f4f3; --line: #d9dcda; --text: #222; --muted: #7a7a7a;
+  --accent: #217a4a; --raise: #c0504d; --call: #4f81bd; --fold: #c9c9c9; --gold: #b7791f; --felt: #fff; --felt2: #fff;
+}
+html.work body { font: 13px/1.4 "Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", system-ui, sans-serif; }
+html.work button { border-radius: 3px; padding: 3px 9px; background: #fff; border-color: #cfd3d0; }
+html.work button:hover:not(:disabled) { background: #e8f0ea; border-color: #9fc2ad; }
+html.work button.primary, html.work .act.next { background: #217a4a; border-color: #217a4a; color: #fff; }
+html.work input, html.work select { border-radius: 2px; background: #fff; border-color: #c8c8c8; }
+html.work kbd { display: none; }
+
+/* 제목줄 · 메뉴 · 상태줄 */
+.ws-titlebar, .ws-menubar, .ws-statusbar, .sheet-view { display: none; }
+html.work .ws-titlebar { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; background: #217a4a; color: #fff; flex-shrink: 0; }
+.ws-titlebar .doc-icon { width: 14px; height: 14px; border: 2px solid #fff; border-radius: 2px; }
+.ws-titlebar .doc-name { font-weight: 600; }
+.ws-titlebar .saved { opacity: .8; font-size: 12px; }
+.ws-titlebar .spacer, .ws-menubar .spacer, .ws-statusbar .spacer { flex: 1; }
+.ws-titlebar .menu-hint { border: 1px solid rgba(255,255,255,.6); border-radius: 3px; padding: 1px 10px; font-size: 12px; }
+html.work .ws-titlebar .ws-basic { background: transparent; color: #cfe6d8; border: 0; font-size: 11px; padding: 1px 6px; }
+html.work .ws-titlebar .ws-basic:hover { background: rgba(255,255,255,.15); color: #fff; }
+html.work .ws-menubar { display: flex; gap: 18px; align-items: center; padding: 4px 14px; background: #f3f3f3; border-bottom: 1px solid #ddd; color: #444; flex-shrink: 0; white-space: nowrap; overflow: hidden; }
+.ws-menubar .on { color: #217a4a; font-weight: 600; box-shadow: inset 0 -2px #217a4a; }
+.ws-menubar .muted { font-size: 11px; color: #aaa; }
+html.work .ws-statusbar { display: flex; gap: 16px; align-items: center; height: 22px; padding: 0 12px; background: #217a4a; color: #fff; font-size: 12px; flex-shrink: 0; }
+
+/* 상단 버튼줄 → 리본 */
+html.work .topbar { background: #f8f8f8; border-bottom: 1px solid #ddd; padding: 6px 10px; gap: 10px; flex-wrap: wrap; }
+html.work .brand { display: none; }
+html.work .info { color: #555; font-size: 12px; }
+html.work .info b { color: #222; }
+html.work .mode-switch { border-radius: 3px; border-color: #cfd3d0; }
+html.work .mode-switch button { border: 0; }
+html.work .mode-switch button.on { background: #217a4a; color: #fff; }
+html.work .btn-link { background: #fff; border-color: #cfd3d0; border-radius: 3px; padding: 3px 9px; color: #222; font-size: 13px; }
+html.work .btn-link:hover { background: #e8f0ea; }
+html.work .conn { font-size: 12px; }
+
+/* 테이블 → 시트 */
+html.work .table-wrap { display: none !important; }
+html.work .sheet-view { display: flex; flex-direction: column; flex: 1; min-height: 0; border: 1px solid #ddd; background: #fff; }
+html.work .table-area { padding: 0; gap: 0; }
+.ws-formula { display: flex; align-items: center; border-bottom: 1px solid #ddd; height: 26px; flex-shrink: 0; background: #fff; }
+.ws-formula .namebox { width: 70px; padding: 0 8px; border-right: 1px solid #ddd; color: #444; }
+.ws-formula .fx { width: 34px; text-align: center; color: #888; font-style: italic; border-right: 1px solid #ddd; }
+.ws-formula .ftext { padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #333; }
+.ws-scroll { flex: 1; overflow: auto; min-height: 0; background: #fff; }
+.ws-sheet { border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; color: #222; font-size: 13px; }
+.ws-sheet th, .ws-sheet td { border: 1px solid #e1e1e1; height: 22px; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-sheet thead th { background: #f3f3f3; color: #555; font-weight: 400; position: sticky; top: 0; z-index: 1; }
+.ws-sheet th.rn { background: #f3f3f3; color: #555; font-weight: 400; width: 40px; text-align: center; position: sticky; left: 0; }
+.ws-sheet td.num { text-align: right; }
+.ws-sheet tr.hdr td { font-weight: 600; background: #f7faf8; }
+.ws-sheet tr.me td { background: #eef6ff; }
+.ws-sheet tr.cur td { background: #fff8db; }
+.ws-sheet tr.fold td { color: #999; }
+.ws-sheet tr.win td { background: #e9f7ee; }
+.ws-sheet td.sel { outline: 2px solid #217a4a; outline-offset: -2px; }
+.ws-sheet td.pos { color: #1a7f37; }
+.ws-sheet td.neg { color: #c62828; }
+.ws-sheet td.code { font-family: Consolas, "D2Coding", monospace; letter-spacing: .03em; }
+.ws-sheet td.hl { font-weight: 700; color: #000; }
+.ws-sheet td.muted { color: #999; }
+.ws-sheet td.title { font-weight: 700; font-size: 14px; }
+
+/* 액션 바 → 결재 리본 */
+html.work .action-bar { border-radius: 0; border: 0; border-top: 1px solid #ddd; background: #f8f8f8; padding: 6px 10px; gap: 6px; }
+html.work .status { color: #555; font-size: 12px; }
+html.work .status b { color: #222; }
+html.work .act { min-width: 0; padding: 4px 12px; border-radius: 3px; font-weight: 400; background: #fff; border: 1px solid #cfd3d0; color: #222; }
+html.work .act:hover:not(:disabled) { background: #e8f0ea; }
+html.work .act.next { color: #fff; }
+html.work .act.hint { margin-left: auto; }
+html.work .act.suggest { outline: 2px solid #217a4a; outline-offset: 1px; }
+html.work input[type=range] { accent-color: #217a4a; }
+html.work .timer-bar { background: #217a4a; }
+
+/* 옆 패널 → 검토 의견 / 시트 탭 */
+html.work .side { background: #fffdf5; border-left: 1px solid #ddd; }
+html.work .tabs { background: #f3f3f3; border-bottom: 1px solid #ddd; }
+html.work .tabs button { padding: 5px 0; color: #555; border-right: 1px solid #ddd; }
+html.work .tabs button.active { background: #fff; color: #217a4a; font-weight: 600; box-shadow: inset 0 -2px #217a4a; }
+html.work .tab-body { font-size: 12px; }
+html.work .g-sec { background: #fff; border-color: #e6dfb8; border-radius: 3px; }
+html.work .g-sec h4 { color: #8a6d00; }
+html.work .g-bar { background: #eee; }
+html.work .guide-why { color: #333; }
+html.work .g-item .tip { color: #777; }
+html.work .guide-rec div { color: #fff; }
+html.work .log-line { font-family: Consolas, "D2Coding", "Malgun Gothic", monospace; font-size: 12px; }
+html.work .log-hand { color: #217a4a; }
+html.work .log-street { color: #2b5797; }
+html.work .log-win { color: #9a6700; }
+html.work .log-me { color: #1f4e8c; }
+html.work .log-bad { color: #c62828; }
+html.work .log-good { color: #1a7f37; }
+html.work .stat { background: #fff; border-radius: 3px; }
+html.work .banner { display: none !important; }
+html.work .prof { filter: grayscale(.6); }
+html.work .chat-line b { color: #217a4a; }
+
+/* 카드 (리플레이·대화상자 안) → 평평한 코드 칸 */
+html.work .card { box-shadow: none; border: 1px solid #c8c8c8; background: #fff; border-radius: 2px; animation: none; }
+html.work .card.back { background: repeating-linear-gradient(45deg, #e9ecef, #e9ecef 4px, #dde2e6 4px, #dde2e6 8px); border: 1px solid #c8c8c8; }
+html.work .card.slot { border: 1px dashed #ccc; background: #fafafa; }
+html.work .card.hl { box-shadow: 0 0 0 2px #217a4a; }
+
+/* 대화상자 → 흰 옵션 창 */
+html.work dialog { border-radius: 4px; border-color: #bbb; box-shadow: 0 8px 30px rgba(0,0,0,.25); }
+html.work dialog::backdrop { background: rgba(0,0,0,.25); }
+html.work fieldset { border-radius: 3px; }
+html.work .rc { color: #222; border-radius: 0; }
+html.work .rc.mine { outline-color: #217a4a; }
+
+/* 온라인 로비·대기실 */
+html.work .lobby-card, html.work .room-panel, html.work .acct-in { border-radius: 4px; }
+html.work .acct-tabs button.on { background: #217a4a; color: #fff; }
+html.work .lseat { border-radius: 2px; }
+
+/* 보스키 화면 */
+.ws-decoy { position: fixed; inset: 0; z-index: 2147483000; background: #fff; display: flex; flex-direction: column; color: #222;
+  font: 13px/1.4 "Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", system-ui, sans-serif; }
+.ws-decoy.hidden { display: none !important; }
+.ws-decoy .ws-titlebar { display: flex; }
+.ws-decoy .ws-menubar { display: flex; }
+.ws-decoy .ws-statusbar { display: flex; }
+.ws-ribbon { display: flex; background: #f8f8f8; border-bottom: 1px solid #ddd; padding: 4px 6px 0; min-height: 62px; flex-shrink: 0; }
+.ws-ribbon .grp { display: flex; flex-direction: column; justify-content: space-between; padding: 2px 10px; border-right: 1px solid #e0e0e0; }
+.ws-ribbon .btns { display: flex; align-items: center; gap: 2px; }
+.ws-ribbon button { font: inherit; color: #222; background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 3px 8px; }
+.ws-ribbon .grp-label { text-align: center; color: #888; font-size: 11px; padding: 2px 0; }
+.ws-tabs { display: flex; background: #f3f3f3; border-top: 1px solid #ddd; padding-left: 40px; flex-shrink: 0; }
+.ws-tabs button { font: inherit; border: 0; border-right: 1px solid #ddd; border-radius: 0; padding: 4px 16px; color: #555; background: transparent; }
+.ws-tabs button.on { background: #fff; color: #217a4a; font-weight: 600; box-shadow: inset 0 -2px #217a4a; }
+
+@media (max-width: 768px) {
+  html.work .ws-menubar { gap: 10px; }
+  html.work .sheet-view { min-height: 55vh; }
+}
