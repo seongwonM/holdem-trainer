@@ -141,13 +141,14 @@
         if (v.street === 'preflop') raiseVal = v.currentBet <= v.bb ? Math.round(2.5 * v.bb) : v.currentBet * 3;
         else raiseVal = v.currentBet === 0 ? Math.round(v.pot * 0.66) : v.currentBet * 3;
         raiseVal = Math.max(L.minTo, Math.min(L.maxTo, raiseVal));
-        if (navigator.vibrate) try { navigator.vibrate(80); } catch (e) { /* 무시 */ }
+        if (navigator.vibrate && !WS) try { navigator.vibrate(80); } catch (e) { /* 무시 */ }
       }
       renderTable();
       renderActionBar();
     }
     renderTop();
     renderPeople();
+    if (WS) for (const id of ['peopleList', 'lobbySeats']) $(id).innerHTML = W($(id).innerHTML);
     clearInterval(tick);
     if (deadline || nextAt) tick = setInterval(() => { renderStatus(); renderTimerBar(); }, 250);
     document.title = WS ? (myTurn() ? '* ' : '') + 'Q4_실적취합_v3 - 스프레드시트' : myTurn() ? '▶ 내 차례 — 홀덤' : '홀덤 트레이너 · 친구와 플레이';
@@ -155,7 +156,7 @@
 
   function renderTop() {
     const v = view();
-    $('topInfo').innerHTML = `방 <b>${esc(st.code)}</b>` + (v && v.handNo ? ` · 핸드 <b>#${v.handNo}</b> · 블라인드 <b>${fmt(v.sb)}/${fmt(v.bb)}</b>${v.ante ? ` · 앤티 ${fmt(v.ante)}` : ''}` : ' · 대기 중');
+    $('topInfo').innerHTML = W((WS ? '문서' : '방') + ` <b>${esc(st.code)}</b>` + (v && v.handNo ? ` · 핸드 <b>#${v.handNo}</b> · 블라인드 <b>${fmt(v.sb)}/${fmt(v.bb)}</b>${v.ante ? ` · 앤티 ${fmt(v.ante)}` : ''}` : ' · 대기 중'));
   }
 
   function profBadge(s) {
@@ -257,7 +258,7 @@
     if (WS) {
       const mp = myP();
       $('sheetView').innerHTML = WS.gameSheet(v, {
-        me, fmt, skip: (p) => !st.seats[p.id],
+        me, fmt, skip: (p) => !st.seats[p.id], name: (p) => W(p.name),
         net: (p) => (v.handOver && p.inHand && p.won != null ? p.won - p.total : 0),
         tag: (p) => (st.seats[p.id] && st.seats[p.id].isBot ? ' · 담당' : ''),
         note: (p) => { const s = st.seats[p.id]; return !s ? '' : !s.isBot && !s.connected ? '연결 끊김' : s.away ? '자리 비움' : ''; },

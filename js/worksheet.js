@@ -45,10 +45,12 @@
     for (let r = 0; r < total; r++) {
       const row = rows[r] || [];
       h += `<tr class="${row.cls || ''}"><th class="rn">${r + 1}</th>`;
-      for (let c = 0; c < cols; c++) {
-        const cell = row[c] || {};
-        h += `<td class="${cell.cls || ''}"${cell.span ? ` colspan="${cell.span}"` : ''}>${cell.v != null ? esc(cell.v) : ''}</td>`;
-        if (cell.span) c += cell.span - 1;
+      // row[k] 는 k번째 셀 (병합 셀은 span 만큼 열을 차지)
+      for (let c = 0, k = 0; c < cols; k++) {
+        const cell = row[k] || {};
+        const span = Math.min(cell.span || 1, cols - c);
+        h += `<td class="${cell.cls || ''}"${span > 1 ? ` colspan="${span}"` : ''}>${cell.v != null ? esc(cell.v) : ''}</td>`;
+        c += span;
       }
       h += '</tr>';
     }
@@ -60,6 +62,7 @@
    * o: { me, fmt, faceUp(p), note(p), net(p), tag(p), skip(p), toCall, formula, extraRows } */
   function gameSheet(g, o) {
     const fmt = o.fmt || ((x) => Math.round(x).toLocaleString());
+    const nm = (p) => (o.name ? o.name(p) : p.name);
     const potOf = () => (typeof g.pot === 'function' ? g.pot() : g.pot);
     const winners = new Set();
     if (g.handOver && g.result) for (const pt of g.result.pots) pt.winners.forEach((id) => winners.add(id));
@@ -84,7 +87,7 @@
       if (o.note) { const x = o.note(p); if (x) note = (note ? note + ' · ' : '') + x; }
       const la = p.lastAction;
       const row = [
-        { v: p.name }, { v: (p.inHand ? p.posLabel : '') + (o.tag ? o.tag(p) : '') }, { v: p.out ? '' : fmt(p.stack), cls: 'num' },
+        { v: nm(p) }, { v: (p.inHand ? p.posLabel : '') + (o.tag ? o.tag(p) : '') }, { v: p.out ? '' : fmt(p.stack), cls: 'num' },
         { v: p.bet ? fmt(p.bet) : '', cls: 'num' },
         { v: la && p.inHand ? (la.type === 'allin' || (la.allIn && la.type !== 'call') ? '전액' : ACT[la.type] || '') + ((la.type === 'bet' || la.type === 'raise') && la.to ? ' ' + fmt(la.to) : '') : '' },
         { v: cards, cls: 'code' + (mine ? ' hl sel' : '') },
@@ -106,7 +109,7 @@
       rows.push(r);
       for (const pt of g.result.pots) {
         rows.push([{ v: g.result.pots.length > 1 ? (pt.index ? `추가 ${pt.index}` : '기본') : '정산' },
-          { v: pt.winners.map((id) => g.players[id].name).join(', '), span: 2 }, { v: fmt(pt.amount), cls: 'num pos' }, { v: pt.handName || '', span: 2 }]);
+          { v: pt.winners.map((id) => nm(g.players[id])).join(', '), span: 2 }, { v: fmt(pt.amount), cls: 'num pos' }, { v: pt.handName || '', span: 2 }]);
       }
     }
     if (o.extraRows) rows.push([], ...o.extraRows);
