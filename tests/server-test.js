@@ -19,6 +19,9 @@ function client(port, name) {
     else if (m.t === 'error') c.errors.push(m.message);
     else if (m.t === 'log') c.logs.push(m.line.text);
     else if (m.t === 'kicked') c.kicked = true;
+    else if (m.t === 'bank') c.bank = m.bankroll;
+    else if (m.t === 'settle') c.settle = m;
+    if (m.t === 'error' && m.needPassword) c.needPw = true;
   });
   c.send = (o) => ws.send(JSON.stringify(o));
   c.open = new Promise((r) => ws.on('open', r));
@@ -81,7 +84,7 @@ function client(port, name) {
   await sleep(50);
   ok(a.state.seats.filter(Boolean).length === 4, '봇 추가');
   a.send({ t: 'start' });
-  await sleep(150);
+  await sleep(400);
   ok(a.state.started && a.state.view && a.state.view.handNo === 1, '게임 시작');
 
   const room = rooms.get(code);
@@ -154,7 +157,29 @@ function client(port, name) {
   const guestHand = (await api('GET', '/api/hands/' + recent[0].id, null, tokB)).body;
   ok(guestHand.hand ? guestHand.seat !== one.seat : true, '다른 사용자는 자기 자리 기준으로만');
   r = await api('GET', '/api/leaderboard', null, tokA);
-  ok(r.status === 200 && Array.isArray(r.body.rows), '랭킹');
+  ok(r.status === 200 && Array.isArray(r.body.rows) && r.body.rich.length === 2, '랭킹 (BB · 보유 금액)');
+  r = await api('GET', '/api/stats', null, tokA);
+  ok(r.body.rivals.length === 1 && r.body.rivals[0].username === '영희' && r.body.rivals[0].hands >= 10, '상대 전적');
+  r = await api('GET', '/api/hands?full=1&limit=50', null, tokA);
+  ok(r.body.hands.length >= 10 && r.body.hands.every((h) => h.hand.players.every((p) => p.id === h.seat || p.shown || p.cards === null)), '리크 분석용 전체 기록 (가림 유지)');
+
+  console.log('▶ 핸드 공유');
+  r = await api('POST', '/api/hands/' + recent[0].id + '/share', null, tokA);
+  ok(r.status === 200 && r.body.token, '공유 토큰 발급');
+  const shareTok = r.body.token;
+  ok((await api('POST', '/api/hands/' + recent[0].id + '/share', null, tokA)).body.token === shareTok, '같은 핸드는 같은 토큰');
+  r = await api('GET', '/api/shared/' + shareTok);
+  ok(r.status === 200 && r.body.by === '철수' && r.body.hand.players.every((p) => p.id === r.body.seat || p.shown || p.cards === null), '로그인 없이 공유 핸드 보기 (가림 유지)');
+  ok((await api('GET', '/api/shared/notarealtoken00')).status === 404, '없는 공유 토큰');
+  ok((await api('POST', '/api/hands/999999/share', null, tokA)).status === 404, '내 핸드가 아니면 공유 불가');
+
+  console.log('▶ 보유 금액');
+  r = await api('GET', '/api/bank', null, tokA);
+  ok(r.status === 200 && r.body.history.some((x) => x.amount === -1000), `바이인 차감 기록 (${r.body.bankroll})`);
+  const bank0 = r.body.bankroll;
+  r = await api('POST', '/api/bonus', null, tokA);
+  ok(r.status === 200 && r.body.bankroll === bank0 + DB.DAILY_BONUS, '일일 지원금');
+  ok((await api('POST', '/api/bonus', null, tokA)).status === 409, '지원금은 하루 한 번');
 
   console.log('▶ 서버 재시작 후 방 복원');
   {
@@ -196,6 +221,85 @@ function client(port, name) {
   for (const cl of clients) cl.ws.close();
   b.ws.close();
   await sleep(50);
+
+  console.log('▶ 정산 · 관전 · 방 비밀번호 · 카드 공개');
+  {
+    const tA = (await api('POST', '/api/login', { username: '철수', password: 'newpw99' })).body.token;
+    const tC = (await api('POST', '/api/signup', { username: '수진', password: 'pw5678' })).body.token;
+    const before = (await api('GET', '/api/bank', null, tA)).body.bankroll;
+    let x = client(port, '철수');
+    const y = client(port, '수진');
+    await Promise.all([x.open, y.open]);
+    x.send({ t: 'create', name: '-', auth: tA });
+    await sleep(100);
+    const code2 = x.welcome.code;
+    y.send({ t: 'join', code: code2, name: '-', auth: tC });
+    await sleep(100);
+    x.send({ t: 'settings', settings: { sb: 10, bb: 20, stack: 2000, actionTime: 30, botDelay: 0 } });
+    x.send({ t: 'addBot', profile: 'tag' });
+    await sleep(50);
+    x.send({ t: 'start' });
+    await sleep(400);
+    const rm = rooms.get(code2);
+    ok(rm.game && x.bank === before - 2000 && y.bank === 100000 - 2000, `게임 시작 시 보유 금액에서 바이인 (${x.bank}, ${y.bank})`);
+    x.send({ t: 'password', password: 'hunter2' });
+    await sleep(50);
+    const s1 = client(port, '구경꾼'); await s1.open;
+    s1.send({ t: 'join', code: code2, name: '구경꾼', spectate: true });
+    await sleep(80);
+    ok(s1.needPw && !s1.welcome, '비밀번호 방: 비밀번호 없으면 입장 불가');
+    s1.send({ t: 'join', code: code2, name: '구경꾼', spectate: true, password: 'hunter2' });
+    await sleep(100);
+    ok(s1.welcome && s1.welcome.spectator && s1.welcome.you === -1, '비밀번호로 관전 입장');
+    ok(s1.state && s1.state.view && s1.state.spectator && rm.spectators.size === 1, '관전자에게 상태 전송');
+    s1.send({ t: 'act', type: 'fold' });
+    await sleep(30);
+    const x2 = client(port, '철수'); await x2.open;
+    x2.send({ t: 'join', code: code2, auth: tA });
+    await sleep(100);
+    ok(x2.welcome && x2.welcome.you === x.welcome.you, '내 자리 재접속은 비밀번호 없이');
+    x2.bank = x.bank;
+    x.ws.removeAllListeners('close'); x.ws.close();
+    x = x2;
+    await sleep(100);
+    // 핸드 몇 개 진행 (모두 콜/체크)
+    const t1 = Date.now();
+    let showed = false;
+    while (Date.now() - t1 < 20000 && rm.game.handNo < 4) {
+      await sleep(15);
+      const g = rm.game;
+      if (g.handOver) {
+        if (!showed && g.handNo >= 2) {
+          const p = g.players[x.welcome.you];
+          if (p.inHand && !p.shown) { x.send({ t: 'show' }); await sleep(60); ok(rm.game.players[x.welcome.you].shown && x.logs.some((l) => l.includes('카드 공개')), '핸드 후 카드 보여주기'); showed = true; }
+        }
+        continue;
+      }
+      for (const cl of [x, y]) {
+        const s = cl.state;
+        if (!s || !s.view || !s.view.legal || g.toAct !== s.you) continue;
+        cl.send({ t: 'act', type: s.view.legal.toCall > 0 ? 'call' : 'check' });
+        cl.state = Object.assign({}, s, { view: Object.assign({}, s.view, { legal: null }) });
+      }
+    }
+    ok(s1.leaks === 0, '관전자에게 홀카드 유출 없음');
+    ok(s1.state.ledger && s1.state.ledger.length === 3, '정산표(원장) 브로드캐스트');
+    // 핸드 종료 시점에 게임 종료 → 정산
+    while (!rm.game.handOver) await sleep(10);
+    const px = rm.game.players[x.welcome.you], py = rm.game.players[y.welcome.you];
+    const bx = x.bank, by = y.bank, sx = px.stack, sy = py.stack;
+    x.send({ t: 'stop' });
+    await sleep(300);
+    ok(x.settle && x.settle.rows.length === 3 && y.settle, '게임 종료 정산표');
+    ok(x.bank === bx + sx && y.bank === by + sy, `남은 칩 보유 금액으로 반환 (${x.bank}, ${y.bank})`);
+    const chipSum = x.settle.rows.reduce((s, r) => s + r.net, 0);
+    ok(chipSum === 0, '정산표 손익 합 0');
+    x.send({ t: 'stop' });
+    await sleep(100);
+    ok(x.bank === bx + sx, '중복 정산 없음');
+    x.ws.close(); y.ws.close(); s1.ws.close();
+    await sleep(50);
+  }
   console.log(`\n결과: ${pass} 통과, ${fail} 실패`);
   wss.close(); server.close(); await db.close();
   for (const r of rooms.values()) if (r.timer) clearTimeout(r.timer);

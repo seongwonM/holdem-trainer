@@ -43,7 +43,7 @@
   async function signup(username, password) { const d = await api('POST', '/api/signup', { username, password }); setAuth(d); return d.user; }
   async function login(username, password) { const d = await api('POST', '/api/login', { username, password }); setAuth(d); return d.user; }
   async function logout() { try { await api('POST', '/api/logout'); } catch (e) { /* 무시 */ } setAuth(null); }
-  async function me() { if (!getAuth()) return null; try { const d = await api('GET', '/api/me'); return d.user; } catch (e) { return e.status === 401 ? null : (getAuth() || {}).user || null; } }
+  async function me() { if (!getAuth()) return null; try { const d = await api('GET', '/api/me'); return Object.assign({}, d.user, { bank: d.bank || null }); } catch (e) { return e.status === 401 ? null : (getAuth() || {}).user || null; } }
 
   window.HoldemNet = { serverBase, setServer, getAuth, setAuth, api, signup, login, logout, me };
 })();

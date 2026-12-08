@@ -8,6 +8,9 @@
  * DB: DATABASE_URL(Postgres, 예: Neon) — 방 상태(재시작 후 이어하기), 계정·세션, 핸드 기록·통계
  *     없으면 PGlite(로컬 파일 Postgres, server/data/pglite)
  * HTTP API: /api/signup · login · logout · me · password · delete-account · stats · hands · hands/:id · leaderboard
+ *           bank · bonus · hands/:id/share · shared/:token
+ * 보유 금액: 로그인 사용자는 게임 시작·중간 참여·리바이 때 계정 보유 금액에서 바이인하고,
+ *           자리에서 일어나거나(퇴장·강퇴) 게임이 끝나면(종료·우승 결정) 남은 칩이 돌아감. 게스트·봇은 무료 칩
  */
 'use strict';
 const http = require('http');
@@ -26,6 +29,7 @@ const PORT = +process.env.PORT || 8787;
 const MAX_SEATS = 9;
 const DEFAULTS = { sb: 50, bb: 100, stack: 10000, ante: 0, mode: 'cash', levelHands: 10, actionTime: 30, botDelay: 900, nextDelay: 5000 };
 const STREET_KO = { preflop: '프리플랍', flop: '플랍', turn: '턴', river: '리버', showdown: '쇼다운' };
+const MIN_BUYIN_BB = 20; // 보유 금액이 시작 칩보다 적으면 가진 만큼 바이인 (최소 20BB)
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 /* ───────── 정적 파일 ───────── */
@@ -77,7 +81,8 @@ async function flushAll() { await Promise.all([...rooms.values()].map((r) => flu
 function snapshot(room) {
   return {
     v: 1, code: room.code, settings: room.settings, host: room.host, status: room.status, savedAt: Date.now(),
-    seats: room.seats.map((s) => s && { name: s.name, token: s.token, userId: s.userId || null, isBot: s.isBot, profile: s.profile, away: !!s.away, left: !!s.left, misses: s.misses || 0 }),
+    seats: room.seats.map((s) => s && { name: s.name, token: s.token, userId: s.userId || null, isBot: s.isBot, profile: s.profile, away: !!s.away, left: !!s.left, misses: s.misses || 0, funded: !!s.funded }),
+    password: room.password || '',
     game: room.game ? room.game.serialize({ history: false }) : null,
     log: room.log.slice(-120), chat: room.chat.slice(-50),
   };
@@ -87,6 +92,7 @@ function restoreRoom(d) {
     code: d.code, settings: Object.assign({}, DEFAULTS, d.settings), seats: d.seats.map((s) => s && Object.assign({}, s, { ws: null })),
     host: d.host || 0, game: null, log: d.log || [], chat: d.chat || [], timer: null, deadline: null, nextAt: null,
     status: d.status || '', lastActive: Date.now(), graceUntil: Date.now() + 3 * 60 * 1000, resumed: true,
+    password: d.password || '', spectators: new Set(),
   };
   if (d.game) {
     room.game = H.Game.restore(d.game);
@@ -130,6 +136,7 @@ function createRoom() {
   const room = {
     code: newCode(), settings: Object.assign({}, DEFAULTS), seats: new Array(MAX_SEATS).fill(null),
     host: 0, game: null, log: [], chat: [], timer: null, deadline: null, nextAt: null, status: '', lastActive: Date.now(),
+    password: '', spectators: new Set(),
   };
   rooms.set(room.code, room);
   return room;
@@ -141,7 +148,12 @@ function addLog(room, text, cls) {
   const l = { text, cls: cls || '' };
   room.log.push(l);
   if (room.log.length > 300) room.log.shift();
-  for (const s of room.seats) if (s && s.ws) send(s.ws, { t: 'log', line: l });
+  everyone(room, { t: 'log', line: l });
+}
+// 앉은 사람 + 관전자 모두에게
+function everyone(room, msg) {
+  for (const s of room.seats) if (s && s.ws) send(s.ws, msg);
+  for (const w of room.spectators) send(w, msg);
 }
 function send(ws, msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
 
@@ -155,6 +167,7 @@ function broadcast(room) {
     t: 'state', code: room.code, host: room.host, settings: room.settings, seats: publicSeats(room), status: room.status,
     started: !!g, timeLeft: room.deadline ? Math.max(0, room.deadline - Date.now()) : null,
     nextIn: room.nextAt ? Math.max(0, room.nextAt - Date.now()) : null,
+    locked: !!room.password, spectators: room.spectators.size, ledger: ledger(room),
   };
   for (let pid = 0; pid < MAX_SEATS; pid++) {
     const s = room.seats[pid];
@@ -162,6 +175,68 @@ function broadcast(room) {
     const view = g ? g.viewFor(pid) : null;
     send(s.ws, Object.assign({}, base, { you: pid, view, needsRebuy: g ? !!g.players[pid].needsRebuy : false }));
   }
+  if (room.spectators.size) {
+    const msg = JSON.stringify(Object.assign({}, base, { you: -1, spectator: true, view: g ? g.viewFor(null) : null, needsRebuy: false }));
+    for (const w of room.spectators) if (w.readyState === 1) w.send(msg);
+  }
+}
+// 정산표: 자리마다 들어간 칩(바이인+리바이)과 지금 칩
+function ledger(room) {
+  const g = room.game;
+  if (!g) return null;
+  return room.seats.map((s, pid) => {
+    if (!s) return null;
+    const p = g.players[pid];
+    const now = p.stack + (g.handOver ? 0 : p.total);
+    return { pid, name: s.name, member: !!s.userId, bot: !!s.isBot, invested: p.invested, stack: now, net: now - p.invested, place: p.place || null };
+  }).filter(Boolean);
+}
+
+/* ───────── 보유 금액 ───────── */
+function bankMsg(room, pid, bal) {
+  const s = room.seats[pid];
+  if (s && s.ws && bal != null) send(s.ws, { t: 'bank', bankroll: bal });
+}
+// 계정 보유 금액에서 바이인 → 그 칩을 자리에 놓음. 성공하면 실제 금액, 실패하면 0
+async function fundSeat(room, pid, reason) {
+  const s = room.seats[pid], g = room.game, S = room.settings;
+  if (!s || !s.userId || !g || !db) return 0;
+  const r = await db.buyIn(s.userId, S.stack, Math.min(S.stack, S.bb * MIN_BUYIN_BB), reason, room.code);
+  // 기다리는 동안 게임이나 자리가 바뀌었으면 되돌림
+  if (room.game !== g || room.seats[pid] !== s) {
+    if (r.taken) db.credit(s.userId, r.taken, '바이인 취소', room.code).catch(() => {});
+    return 0;
+  }
+  bankMsg(room, pid, r.balance);
+  return r.taken;
+}
+// 자리의 칩을 계정으로 돌려줌 (한 번만)
+function cashOut(room, pid, reason) {
+  const s = room.seats[pid], g = room.game;
+  if (!s || !s.userId || !s.funded || !g) return;
+  const p = g.players[pid];
+  const amt = p.stack + (g.handOver ? 0 : p.total);
+  s.funded = false;
+  if (!db) return;
+  db.credit(s.userId, amt, reason, room.code).then((bal) => bankMsg(room, pid, bal)).catch((e) => log('정산 실패', room.code, e.message));
+}
+function settleAll(room, reason) {
+  const rows = ledger(room);
+  if (rows) everyone(room, { t: 'settle', rows, reason });
+  room.seats.forEach((s, pid) => cashOut(room, pid, reason));
+}
+// 중간에 들어온 회원 · 리바이 대기 → 바이인 후 바로 다음 핸드 가능하면 진행
+async function fundLate(room, pid, reason) {
+  const g = room.game, p = g.players[pid], s = room.seats[pid];
+  const taken = await fundSeat(room, pid, reason);
+  if (room.game !== g || room.seats[pid] !== s) return taken;
+  if (taken) {
+    if (p.needsRebuy || p.stack === 0) g.rebuy(pid, taken); else { p.stack += taken; p.invested += taken; }
+    s.funded = true;
+  } else if (s.ws) send(s.ws, { t: 'error', message: '보유 금액이 부족합니다 — 내 기록에서 일일 지원금을 받을 수 있어요' });
+  if (g.handOver && !room.timer && !g.gameOver && g.seated().length >= 2 && room.status) nextHand(room);
+  else broadcast(room);
+  return taken;
 }
 
 /* ───────── 게임 ───────── */
@@ -183,10 +258,13 @@ function activateSeat(room, pid) {
     name: s.name, isHuman: !s.isBot, profile: s.profile || 'gto', stack: S.stack, buyIn: S.stack, invested: p.invested + S.stack,
     out: false, needsRebuy: false, inHand: false, folded: true, cards: [], bet: 0, total: 0, place: null, lastAction: null, shown: false,
   });
+  // 회원은 무료 칩 대신 보유 금액에서 바이인 (fundLate)
+  if (s.userId && db) { p.stack = 0; p.invested -= S.stack; p.needsRebuy = true; s.funded = false; fundLate(room, pid, '바이인'); }
 }
 function freeSeat(room, pid) {
   const s = room.seats[pid];
   if (!s) return;
+  cashOut(room, pid, '자리 정리');
   if (s.ws) send(s.ws, { t: 'kicked' });
   room.seats[pid] = null;
   if (room.game) { const p = room.game.players[pid]; p.out = true; p.needsRebuy = false; }
@@ -234,7 +312,7 @@ function recordHand(room) {
   const players = [];
   for (const hp of hist.players) { const s = room.seats[hp.id]; if (s && s.userId) players.push({ userId: s.userId, pid: hp.id }); }
   if (!players.length) return;
-  db.recordHand(room.code, hist, players).catch((e) => log('핸드 기록 실패', room.code, e.message));
+  room.lastHand = { no: g.handNo, id: db.recordHand(room.code, hist, players).catch((e) => { log('핸드 기록 실패', room.code, e.message); return null; }) };
 }
 
 function clearTimer(room) { if (room.timer) clearTimeout(room.timer); room.timer = null; room.deadline = null; room.nextAt = null; }
@@ -254,7 +332,7 @@ function advance(room) {
   if (!g) { broadcast(room); return; }
   room.lastActive = Date.now();
   if (g.handOver) {
-    if (g.gameOver) { room.status = '게임 종료 — 방장이 새 게임을 시작할 수 있습니다'; broadcast(room); return; }
+    if (g.gameOver) { room.status = '게임 종료 — 방장이 새 게임을 시작할 수 있습니다'; settleAll(room, '게임 종료 정산'); broadcast(room); return; }
     room.nextAt = Date.now() + room.settings.nextDelay;
     room.timer = setTimeout(() => nextHand(room), room.settings.nextDelay);
     broadcast(room);
@@ -308,11 +386,27 @@ function nextHand(room) {
   advance(room);
 }
 
-function startGame(room) {
+async function startGame(room) {
   const n = room.seats.filter(Boolean).length;
   if (n < 2) return '2명 이상 필요합니다 (봇 추가 가능)';
-  room.seats.forEach((s) => { if (s) { s.left = false; s.away = false; s.misses = 0; } });
+  if (room.starting) return '시작하는 중입니다';
+  room.starting = true;
+  room.seats.forEach((s) => { if (s) { s.left = false; s.away = false; s.misses = 0; s.funded = false; } });
   buildGame(room);
+  const g = room.game;
+  // 회원은 보유 금액에서 바이인
+  try {
+    await Promise.all(room.seats.map(async (s, pid) => {
+      if (!s || !s.userId || !db) return;
+      const p = g.players[pid];
+      const taken = await fundSeat(room, pid, '바이인');
+      p.stack = taken; p.invested = taken; p.buyIn = room.settings.stack;
+      if (taken) s.funded = true;
+      else if (room.settings.mode === 'cash') p.needsRebuy = true;
+      else { p.out = true; addLog(room, `${s.name} 보유 금액 부족 — 이번 토너먼트는 관전`, 'log-note'); }
+    }));
+  } finally { room.starting = false; }
+  if (room.game !== g) return null;
   addLog(room, `게임 시작 — ${n}명 · ${room.settings.mode === 'cash' ? '캐시' : '토너먼트'} · ${room.settings.sb}/${room.settings.bb} · 스택 ${room.settings.stack}`, 'log-hand');
   nextHand(room);
   return null;
@@ -333,6 +427,7 @@ function handle(ws, msg) {
     room.host = 0;
     ws.room = room;
     send(ws, { t: 'welcome', code: room.code, token: tk, you: 0 });
+    if (msg.user && db) db.bank(msg.user.id).then((b) => b && send(ws, Object.assign({ t: 'bank' }, b))).catch(() => {});
     for (const l of room.log) send(ws, { t: 'log', line: l });
     addLog(room, `${name}님이 방을 만들었습니다 (코드 ${room.code})`, 'log-note');
     log('create', room.code, name);
@@ -345,6 +440,18 @@ function handle(ws, msg) {
     if (!room) return send(ws, { t: 'error', message: '방을 찾을 수 없습니다 (7일 동안 안 쓴 방은 삭제돼요)', fatal: true });
     const user = msg.user || null;
     const name = user ? user.username : cleanName(msg.name);
+    if (msg.spectate) {
+      if (room.password && msg.password !== room.password) return send(ws, { t: 'error', message: '비밀번호가 필요합니다', needPassword: true });
+      detach(ws);
+      ws.room = room; ws.spectator = true; ws.specName = name || '관전자';
+      room.spectators.add(ws);
+      send(ws, { t: 'welcome', code: room.code, you: -1, spectator: true });
+      for (const l of room.log.slice(-120)) send(ws, { t: 'log', line: l });
+      for (const c of room.chat.slice(-30)) send(ws, { t: 'chat', from: c.from, text: c.text });
+      addLog(room, `${ws.specName} 관전 입장`, 'log-note');
+      broadcast(room);
+      return;
+    }
     let pid = msg.token ? room.seats.findIndex((s) => s && s.token === msg.token) : -1;
     // 로그인 사용자: 내 계정 자리 되찾기 (다른 기기에서도)
     if (pid < 0 && user) pid = room.seats.findIndex((s) => s && s.userId === user.id);
@@ -352,6 +459,7 @@ function handle(ws, msg) {
     if (pid < 0 && name && !user) pid = room.seats.findIndex((s) => s && !s.isBot && !s.ws && !s.userId && s.name === name);
     let rejoin = pid >= 0;
     if (!rejoin) {
+      if (room.password && msg.password !== room.password) return send(ws, { t: 'error', message: '비밀번호가 필요합니다', needPassword: true });
       if (!name) return send(ws, { t: 'error', message: '이름을 입력하세요' });
       if (room.seats.some((s) => s && s.name === name)) return send(ws, { t: 'error', message: user ? '같은 이름의 게스트가 이미 앉아 있습니다' : '같은 이름이 이미 있습니다' });
       if (room.game && room.settings.mode === 'tournament' && room.game.handNo > 0) return send(ws, { t: 'error', message: '토너먼트 진행 중에는 입장할 수 없습니다' });
@@ -366,6 +474,7 @@ function handle(ws, msg) {
     s.ws = ws; s.left = false;
     ws.room = room;
     send(ws, { t: 'welcome', code: room.code, token: s.token, you: pid });
+    if (s.userId && db) db.bank(s.userId).then((b) => b && send(ws, Object.assign({ t: 'bank' }, b))).catch(() => {});
     for (const l of room.log.slice(-120)) send(ws, { t: 'log', line: l });
     for (const c of room.chat.slice(-30)) send(ws, { t: 'chat', from: c.from, text: c.text });
     addLog(room, rejoin ? `${s.name} 재접속` : `${s.name} 입장${room.game ? ' (다음 핸드부터 참여)' : ''}`, 'log-note');
@@ -377,6 +486,17 @@ function handle(ws, msg) {
 
   const room = ws.room;
   if (!room) return send(ws, { t: 'error', message: '방에 입장하지 않았습니다' });
+  if (ws.spectator) {
+    if (t === 'chat') {
+      const text = String(msg.text || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 200);
+      if (!text) return;
+      const from = ws.specName + '(관전)';
+      room.chat.push({ from, text });
+      if (room.chat.length > 100) room.chat.shift();
+      everyone(room, { t: 'chat', from, text });
+    } else if (t === 'leave') detach(ws);
+    return;
+  }
   const me = seatOf(room, ws);
   if (me < 0) return send(ws, { t: 'error', message: '자리 정보가 없습니다' });
   const seat = room.seats[me];
@@ -405,8 +525,28 @@ function handle(ws, msg) {
     case 'rebuy': {
       const g = room.game;
       if (!g || !g.players[me].needsRebuy) return;
+      if (seat.userId && db) {
+        if (seat.rebuying) return;
+        seat.rebuying = true;
+        fundLate(room, me, '리바이').finally(() => { seat.rebuying = false; });
+        return;
+      }
       g.rebuy(me);
       if (g.handOver && !room.timer && !g.gameOver) nextHand(room); else broadcast(room);
+      return;
+    }
+    case 'show': {
+      // 핸드가 끝난 뒤 내 카드 보여주기 (폴드했거나 쇼다운 없이 이겼을 때)
+      const g = room.game;
+      if (!g || !g.handOver) return;
+      const p = g.players[me];
+      if (!p.inHand || p.shown || p.cards.length !== 2) return;
+      p.shown = true;
+      const hist = g.history[g.history.length - 1];
+      if (hist && hist.handNo === g.handNo) { const hp = hist.players.find((x) => x.id === me); if (hp) hp.shown = true; }
+      addLog(room, `${seat.name} 카드 공개: ${p.cards.map((c) => H.Cards.cardStr(c)).join(' ')}`, 'log-me');
+      if (room.lastHand && room.lastHand.no === g.handNo && db) room.lastHand.id.then((id) => id && db.revealCards(id, me)).catch(() => {});
+      broadcast(room);
       return;
     }
     case 'chat': {
@@ -414,7 +554,7 @@ function handle(ws, msg) {
       if (!text) return;
       room.chat.push({ from: seat.name, text });
       if (room.chat.length > 100) room.chat.shift();
-      for (const s of room.seats) if (s && s.ws) send(s.ws, { t: 'chat', from: seat.name, text });
+      everyone(room, { t: 'chat', from: seat.name, text });
       return;
     }
     case 'leave': {
@@ -474,13 +614,19 @@ function handle(ws, msg) {
     }
     case 'start': {
       if (room.game && !room.game.gameOver) return send(ws, { t: 'error', message: '이미 진행 중입니다' });
-      const err = startGame(room);
-      if (err) send(ws, { t: 'error', message: err });
+      startGame(room).then((err) => { if (err) send(ws, { t: 'error', message: err }); }).catch((e) => log('start error', e.message));
+      return;
+    }
+    case 'password': {
+      room.password = String(msg.password || '').trim().slice(0, 20);
+      addLog(room, room.password ? '방에 비밀번호를 걸었습니다' : '방 비밀번호를 풀었습니다', 'log-note');
+      broadcast(room);
       return;
     }
     case 'stop': {
       if (!room.game) return;
       clearTimer(room);
+      if (!room.game.gameOver) settleAll(room, '게임 종료 정산');
       room.game = null; room.status = '';
       addLog(room, '방장이 게임을 종료했습니다', 'log-note');
       broadcast(room);
@@ -492,6 +638,7 @@ function handle(ws, msg) {
 function detach(ws) {
   const room = ws.room;
   if (!room) return;
+  if (ws.spectator) { room.spectators.delete(ws); ws.spectator = false; ws.room = null; broadcast(room); return; }
   const pid = seatOf(room, ws);
   if (pid >= 0) {
     room.seats[pid].ws = null;
@@ -543,6 +690,16 @@ async function api(req, res, url) {
   const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   const auth = async () => (bearer ? db.userBySession(bearer) : null);
   const route = req.method + ' ' + url;
+  const mask = (d, seat) => Object.assign(d, { players: d.players.map((p) => Object.assign({}, p, { cards: p.id === seat || p.shown ? p.cards : null, isHuman: p.id === seat })) });
+
+  // 공유된 핸드 (로그인 불필요)
+  const sm = url.match(/^\/api\/shared\/([A-Za-z0-9_-]{8,40})$/);
+  if (req.method === 'GET' && sm) {
+    if (limited('shared:' + ip, 120, 600e3)) return sendJson(res, 429, { error: '잠시 후 다시 시도하세요' });
+    const h = await db.sharedHand(sm[1]);
+    if (!h) return sendJson(res, 404, { error: '공유된 핸드를 찾을 수 없습니다' });
+    return sendJson(res, 200, { id: h.id, room: h.room, at: h.at, seat: h.seat, by: h.username, hand: mask(h.data, h.seat) });
+  }
 
   if (route === 'POST /api/signup') {
     if (limited('signup:' + ip, 5, 3600e3)) return sendJson(res, 429, { error: '잠시 후 다시 시도하세요' });
@@ -568,7 +725,14 @@ async function api(req, res, url) {
 
   const user = await auth();
   if (!user) return sendJson(res, 401, { error: '로그인이 필요합니다' });
-  if (route === 'GET /api/me') return sendJson(res, 200, { user });
+  if (route === 'GET /api/me') return sendJson(res, 200, { user, bank: await db.bank(user.id) });
+  if (route === 'GET /api/bank') return sendJson(res, 200, Object.assign(await db.bank(user.id), { history: await db.bankHistory(user.id, 40) }));
+  if (route === 'POST /api/bonus') {
+    const bal = await db.claimBonus(user.id);
+    if (bal == null) return sendJson(res, 409, { error: '오늘은 이미 받았어요. 내일 다시 받을 수 있어요' });
+    for (const room of rooms.values()) room.seats.forEach((s, pid) => { if (s && s.userId === user.id) bankMsg(room, pid, bal); });
+    return sendJson(res, 200, { bankroll: bal });
+  }
   if (route === 'POST /api/password') {
     if (limited('pw:' + user.id, 10, 600e3)) return sendJson(res, 429, { error: '잠시 후 다시 시도하세요' });
     if (!pwOk(body.newPassword)) return sendJson(res, 400, { error: '새 비밀번호는 6자 이상' });
@@ -584,9 +748,14 @@ async function api(req, res, url) {
     log('delete account', user.username);
     return sendJson(res, 200, { ok: true });
   }
-  if (route === 'GET /api/stats') return sendJson(res, 200, await db.stats(user.id));
+  if (route === 'GET /api/stats') return sendJson(res, 200, Object.assign(await db.stats(user.id), { rivals: await db.rivals(user.id), bank: await db.bank(user.id) }));
   if (req.method === 'GET' && url === '/api/hands') {
     const qs = new URL(req.url, 'http://x').searchParams;
+    if (qs.get('full') === '1') {
+      // 리크 분석용: 최근 핸드 원본 (내 카드 + 공개된 카드만)
+      const rows = await db.handsFull(user.id, num(qs.get('limit'), 1, 200, 100));
+      return sendJson(res, 200, { hands: rows.map((h) => ({ id: h.id, room: h.room, at: h.at, seat: h.seat, hand: mask(h.data, h.seat) })) });
+    }
     const limit = num(qs.get('limit'), 1, 100, 30), before = qs.get('before') ? num(qs.get('before'), 1, Number.MAX_SAFE_INTEGER, null) : null;
     return sendJson(res, 200, { hands: await db.history(user.id, limit, before) });
   }
@@ -595,11 +764,16 @@ async function api(req, res, url) {
     const h = await db.hand(user.id, Number(m[1]));
     if (!h) return sendJson(res, 404, { error: '기록이 없습니다' });
     // 내 카드와 쇼다운에서 공개된 카드만
-    const d = h.data;
-    d.players = d.players.map((p) => Object.assign({}, p, { cards: p.id === h.seat || p.shown ? p.cards : null, isHuman: p.id === h.seat }));
-    return sendJson(res, 200, { id: h.id, room: h.room, at: h.at, seat: h.seat, hand: d });
+    return sendJson(res, 200, { id: h.id, room: h.room, at: h.at, seat: h.seat, hand: mask(h.data, h.seat) });
   }
-  if (route === 'GET /api/leaderboard') return sendJson(res, 200, { rows: await db.leaderboard(20) });
+  const shm = url.match(/^\/api\/hands\/(\d{1,15})\/share$/);
+  if (req.method === 'POST' && shm) {
+    if (limited('share:' + user.id, 60, 600e3)) return sendJson(res, 429, { error: '잠시 후 다시 시도하세요' });
+    const tk = await db.createShare(user.id, Number(shm[1]));
+    if (!tk) return sendJson(res, 404, { error: '기록이 없습니다' });
+    return sendJson(res, 200, { token: tk });
+  }
+  if (route === 'GET /api/leaderboard') return sendJson(res, 200, { rows: await db.leaderboard(20), rich: await db.richList() });
   return sendJson(res, 404, { error: '없는 API' });
 }
 
@@ -649,7 +823,22 @@ setInterval(() => {
 }, 30000).unref();
 
 // 오래된 방 정리 (7일 이상 안 쓴 방)
-const cleanup = () => db && db.cleanup(7).then((n) => n && log('오래된 방·세션 정리', n)).catch((e) => log('정리 실패', e.message));
+async function cleanup() {
+  if (!db) return;
+  try {
+    // 지우기 전에 남아 있던 회원 칩을 보유 금액으로 돌려줌
+    for (const d of await db.expiringRooms(7)) {
+      if (rooms.has(d.code) || !d.game) continue;
+      const g = d.game;
+      (d.seats || []).forEach((s, pid) => {
+        const p = g.players && g.players[pid];
+        if (s && s.userId && s.funded && p) db.credit(s.userId, p.stack + (g.handOver ? 0 : p.total || 0), '방 만료 정산', d.code).catch(() => {});
+      });
+    }
+    const n = await db.cleanup(7);
+    if (n) log('오래된 방·세션 정리', n);
+  } catch (e) { log('정리 실패', e.message); }
+}
 setInterval(cleanup, 6 * 3600 * 1000).unref();
 
 // 종료 신호(배포·슬립) → 저장 마저 하고 종료

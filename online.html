@@ -20,6 +20,8 @@
     <div class="top-actions">
       <span class="conn" id="conn"></span>
       <a href="profile.html" class="btn-link hidden" id="profileLink" data-w="내 실적">내 기록</a>
+      <button id="btnSound" title="내 차례 알림 소리">🔔</button>
+      <button id="btnSit" class="hidden">자리에 앉기</button>
       <button id="btnWork" data-w="기본 보기">업무 모드</button>
       <a href="index.html" class="btn-link" data-w="개인 시트">혼자 연습</a>
       <button id="btnLeave" class="hidden">나가기</button>
@@ -31,7 +33,8 @@
     <div class="lobby-card">
       <h2 data-w="공유 통합문서">친구와 같은 테이블에서 플레이</h2>
       <div class="acct">
-        <div id="acctIn" class="acct-in hidden">👤 <b id="acctName"></b> 로그인됨 · <a href="profile.html">내 기록</a> <button id="btnLogout" class="small-btn">로그아웃</button></div>
+        <div id="acctIn" class="acct-in hidden">👤 <b id="acctName"></b> 로그인됨 · <a href="profile.html">내 기록</a> <button id="btnLogout" class="small-btn">로그아웃</button>
+          <div class="bank-row">보유 금액 <b id="acctBank">-</b> <button id="btnBonus" class="small-btn hidden">일일 지원금 받기</button></div></div>
         <div id="acctOut">
           <div class="acct-tabs" id="acctTabs"><button data-m="guest" class="on">게스트</button><button data-m="login">로그인</button><button data-m="signup">회원가입</button></div>
           <label id="nameRow">내 이름 <input id="inName" maxlength="12" autocomplete="nickname" placeholder="닉네임" /></label>
@@ -50,6 +53,7 @@
       <div class="lobby-row">
         <input id="inCode" maxlength="5" placeholder="코드 5자리" autocomplete="off" />
         <button id="btnJoin">입장</button>
+        <button id="btnWatch" title="자리에 앉지 않고 구경만">관전</button>
       </div>
       <div class="lobby-err" id="lobbyErr"></div>
       <details class="lobby-server">
@@ -91,6 +95,8 @@
             <div class="host-only add-bot">봇 추가 <select id="botProfile"></select> <button id="btnAddBot">추가</button></div>
           </fieldset>
         </div>
+        <div class="host-only pw-row">방 비밀번호 <input id="inRoomPw" maxlength="20" placeholder="비우면 누구나 입장" autocomplete="off" /> <button id="btnRoomPw">적용</button></div>
+        <p class="muted small">로그인한 사람은 시작 칩만큼 <b>보유 금액</b>에서 바이인하고, 자리에서 일어나거나 게임이 끝나면 남은 칩이 돌아가요. 게스트·봇은 무료 칩.</p>
         <div class="room-actions">
           <span class="muted small" id="waitNote"></span>
           <button class="primary host-only" id="btnStart">게임 시작</button>
@@ -130,6 +136,7 @@
           <button class="act next" id="btnRebuy">리바이</button>
           <button class="act" id="btnBack" data-w="업무 복귀">자리 복귀</button>
           <button class="act" id="btnAway">자리 비움</button>
+          <button class="act hidden" id="btnShow" data-w="코드 공개">카드 보여주기</button>
         </div>
       </div>
     </section>
@@ -147,14 +154,22 @@
       </div>
       <div class="tab-body hidden" id="tab-people">
         <div id="peopleList"></div>
+        <div id="ledgerBox"></div>
         <div class="host-only people-actions">
           <div>봇 추가 <select id="botProfile2"></select> <button id="btnAddBot2">추가</button></div>
+          <div class="pw-row">방 비밀번호 <input id="inRoomPw2" maxlength="20" placeholder="비우면 누구나" autocomplete="off" /> <button id="btnRoomPw2">적용</button></div>
           <button id="btnStop">게임 종료 (대기실로)</button>
         </div>
         <div class="invite small"><span>초대 코드 <b class="code" id="roomCode2"></b></span> <button id="btnCopyLink2">링크 복사</button></div>
       </div>
     </aside>
   </main>
+
+  <dialog id="settleDlg" class="settle-dlg">
+    <h2 id="settleTitle">정산표</h2>
+    <div id="settleBody"></div>
+    <div class="dlg-actions"><span class="spacer"></span><button id="settleClose" class="primary">확인</button></div>
+  </dialog>
 
   <script src="js/cards.js"></script>
   <script src="js/worksheet.js"></script>

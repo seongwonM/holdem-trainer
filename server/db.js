@@ -46,7 +46,28 @@ const SCHEMA = [
     PRIMARY KEY (hand_id, user_id))`,
   `CREATE INDEX IF NOT EXISTS holdem_hp_user ON holdem_hand_players (user_id, hand_id DESC)`,
   `CREATE INDEX IF NOT EXISTS holdem_sessions_user ON holdem_sessions (user_id)`,
+  // 보유 금액 (계정 지갑) — 캐시 테이블 바이인 때 빠지고, 일어날 때 남은 칩이 돌아옴
+  `ALTER TABLE holdem_users ADD COLUMN IF NOT EXISTS bankroll BIGINT NOT NULL DEFAULT 100000`,
+  `ALTER TABLE holdem_users ADD COLUMN IF NOT EXISTS bonus_day DATE`,
+  `CREATE TABLE IF NOT EXISTS holdem_bank_tx (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES holdem_users(id) ON DELETE CASCADE,
+    amount BIGINT NOT NULL,
+    balance BIGINT NOT NULL,
+    reason TEXT NOT NULL,
+    room_code TEXT,
+    at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `CREATE INDEX IF NOT EXISTS holdem_tx_user ON holdem_bank_tx (user_id, id DESC)`,
+  // 핸드 공유 링크 (토큰을 아는 사람은 로그인 없이 그 사람 시점의 리플레이를 봄)
+  `CREATE TABLE IF NOT EXISTS holdem_shares (
+    token TEXT PRIMARY KEY,
+    hand_id BIGINT NOT NULL REFERENCES holdem_hands(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES holdem_users(id) ON DELETE CASCADE,
+    seat INT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (hand_id, user_id))`,
 ];
+const START_BANKROLL = 100000, DAILY_BONUS = 20000;
 
 async function connect(env) {
   env = env || process.env;
@@ -173,8 +194,9 @@ function makeRepo(q, close, kind) {
         const pre = acts.filter((a) => a.street === 'preflop');
         const foldedPre = pre.some((a) => a.type === 'fold');
         const won = (hist.result && hist.result.pots || []).some((pt) => pt.winners.includes(pid));
+        // 그사이 탈퇴한 회원은 건너뜀 (외래키 오류로 다른 사람 기록까지 실패하지 않게)
         await q(`INSERT INTO holdem_hand_players (hand_id, user_id, seat, pos, net, net_bb, vpip, pfr, saw_flop, showdown, won)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
+                 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11 WHERE EXISTS (SELECT 1 FROM holdem_users WHERE id = $2) ON CONFLICT DO NOTHING`,
         [id, userId, pid, hp.pos, hp.net, hp.net / hist.bb,
           pre.some((a) => a.type === 'call' || a.isRaise), pre.some((a) => a.isRaise),
           hist.board.length >= 3 && !foldedPre, !!hp.shown && hist.result && hist.result.type === 'showdown', won]);
@@ -221,6 +243,97 @@ function makeRepo(q, close, kind) {
         graph: thin(pts, 400),
       };
     },
+    /* ── 보유 금액 ── */
+    async bank(userId) {
+      const r = await q('SELECT bankroll, (bonus_day IS NULL OR bonus_day < CURRENT_DATE) AS bonus FROM holdem_users WHERE id = $1', [userId]);
+      return r.rows.length ? { bankroll: Number(r.rows[0].bankroll), bonus: !!r.rows[0].bonus, bonusAmount: DAILY_BONUS } : null;
+    },
+    // 바이인: want 만큼 (모자라면 가진 만큼, 단 min 미만이면 0) 빼고 실제로 뺀 금액을 돌려줌
+    async buyIn(userId, want, min, reason, roomCode) {
+      const r = await q(`WITH u AS (SELECT id, bankroll FROM holdem_users WHERE id = $1 FOR UPDATE)
+                         UPDATE holdem_users h SET bankroll = h.bankroll - LEAST(u.bankroll, $2::bigint)
+                         FROM u WHERE h.id = u.id AND LEAST(u.bankroll, $2::bigint) >= $3::bigint
+                         RETURNING h.bankroll AS bal, LEAST(u.bankroll, $2::bigint) AS taken`, [userId, want, Math.max(1, min)]);
+      if (!r.rows.length) return { taken: 0, balance: null };
+      const taken = Number(r.rows[0].taken), bal = Number(r.rows[0].bal);
+      await q('INSERT INTO holdem_bank_tx (user_id, amount, balance, reason, room_code) VALUES ($1, $2, $3, $4, $5)', [userId, -taken, bal, reason, roomCode || null]);
+      return { taken, balance: bal };
+    },
+    async credit(userId, amount, reason, roomCode) {
+      amount = Math.max(0, Math.round(amount));
+      const r = await q('UPDATE holdem_users SET bankroll = bankroll + $2 WHERE id = $1 RETURNING bankroll', [userId, amount]);
+      if (!r.rows.length) return null; // 탈퇴한 계정
+      const bal = Number(r.rows[0].bankroll);
+      if (amount) await q('INSERT INTO holdem_bank_tx (user_id, amount, balance, reason, room_code) VALUES ($1, $2, $3, $4, $5)', [userId, amount, bal, reason, roomCode || null]);
+      return bal;
+    },
+    async claimBonus(userId) {
+      const r = await q(`UPDATE holdem_users SET bankroll = bankroll + $2, bonus_day = CURRENT_DATE
+                         WHERE id = $1 AND (bonus_day IS NULL OR bonus_day < CURRENT_DATE) RETURNING bankroll`, [userId, DAILY_BONUS]);
+      if (!r.rows.length) return null;
+      const bal = Number(r.rows[0].bankroll);
+      await q('INSERT INTO holdem_bank_tx (user_id, amount, balance, reason) VALUES ($1, $2, $3, $4)', [userId, DAILY_BONUS, bal, '일일 지원금']);
+      return bal;
+    },
+    async bankHistory(userId, limit) {
+      const r = await q('SELECT amount, balance, reason, room_code, at FROM holdem_bank_tx WHERE user_id = $1 ORDER BY id DESC LIMIT $2', [userId, limit]);
+      return r.rows.map((x) => ({ amount: Number(x.amount), balance: Number(x.balance), reason: x.reason, room: x.room_code, at: x.at }));
+    },
+    async richList() {
+      const r = await q('SELECT username, bankroll FROM holdem_users ORDER BY bankroll DESC, id ASC LIMIT 30');
+      return r.rows.map((x) => ({ username: x.username, bankroll: Number(x.bankroll) }));
+    },
+
+    /* ── 상대 전적: 같은 핸드에 있었던 다른 회원별 내 손익 ── */
+    async rivals(userId) {
+      const r = await q(`SELECT u.username, count(*) AS hands, sum(a.net_bb) AS my_bb, sum(b.net_bb) AS their_bb
+                         FROM holdem_hand_players a JOIN holdem_hand_players b ON b.hand_id = a.hand_id AND b.user_id <> a.user_id
+                         JOIN holdem_users u ON u.id = b.user_id
+                         WHERE a.user_id = $1 GROUP BY u.id, u.username ORDER BY count(*) DESC LIMIT 20`, [userId]);
+      return r.rows.map((x) => ({ username: x.username, hands: Number(x.hands), myBB: Number(x.my_bb), theirBB: Number(x.their_bb) }));
+    },
+
+    /* ── 리크 분석용: 최근 핸드 원본 (가리기는 서버 API 에서) ── */
+    async handsFull(userId, limit) {
+      const r = await q(`SELECT h.id, h.room_code, h.played_at, hp.seat, h.data FROM holdem_hand_players hp JOIN holdem_hands h ON h.id = hp.hand_id
+                         WHERE hp.user_id = $1 ORDER BY h.id DESC LIMIT $2`, [userId, limit]);
+      return r.rows.map((x) => ({ id: Number(x.id), room: x.room_code, at: x.played_at, seat: Number(x.seat), data: json(x.data) }));
+    },
+
+    /* ── 공유 · 카드 공개 ── */
+    async createShare(userId, handId) {
+      const h = await q('SELECT seat FROM holdem_hand_players WHERE user_id = $1 AND hand_id = $2', [userId, handId]);
+      if (!h.rows.length) return null;
+      const old = await q('SELECT token FROM holdem_shares WHERE user_id = $1 AND hand_id = $2', [userId, handId]);
+      if (old.rows.length) return old.rows[0].token;
+      const tk = crypto.randomBytes(12).toString('base64url');
+      await q('INSERT INTO holdem_shares (token, hand_id, user_id, seat) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [tk, handId, userId, Number(h.rows[0].seat)]);
+      return (await q('SELECT token FROM holdem_shares WHERE user_id = $1 AND hand_id = $2', [userId, handId])).rows[0].token;
+    },
+    async sharedHand(token) {
+      if (typeof token !== 'string' || token.length > 40) return null;
+      const r = await q(`SELECT s.seat, u.username, h.id, h.room_code, h.played_at, h.data FROM holdem_shares s
+                         JOIN holdem_hands h ON h.id = s.hand_id JOIN holdem_users u ON u.id = s.user_id WHERE s.token = $1`, [token]);
+      if (!r.rows.length) return null;
+      const x = r.rows[0];
+      return { id: Number(x.id), room: x.room_code, at: x.played_at, seat: Number(x.seat), username: x.username, data: json(x.data) };
+    },
+    // 핸드가 끝난 뒤 "카드 보여주기" — 기록에도 공개로 표시
+    async revealCards(handId, pid) {
+      const r = await q('SELECT data FROM holdem_hands WHERE id = $1', [handId]);
+      if (!r.rows.length) return;
+      const d = json(r.rows[0].data);
+      const p = d.players.find((x) => x.id === pid);
+      if (!p || p.shown) return;
+      p.shown = true; p.revealed = true;
+      await q('UPDATE holdem_hands SET data = $2::jsonb WHERE id = $1', [handId, JSON.stringify(d)]);
+    },
+    // 오래된 방을 지우기 전에 그 방 칩을 주인에게 돌려주려고 읽음
+    async expiringRooms(days) {
+      const r = await q(`SELECT data FROM holdem_rooms WHERE updated_at < now() - ($1::int * interval '1 day')`, [days]);
+      return r.rows.map((x) => json(x.data));
+    },
+
     async leaderboard(minHands) {
       const r = await q(`SELECT u.username, count(*) AS hands, sum(hp.net_bb) AS bb
                          FROM holdem_hand_players hp JOIN holdem_users u ON u.id = hp.user_id
@@ -240,4 +353,4 @@ function thin(pts, max) {
   return out;
 }
 
-module.exports = { connect, hashPassword, checkPassword };
+module.exports = { connect, hashPassword, checkPassword, START_BANKROLL, DAILY_BONUS };

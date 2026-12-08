@@ -1,5 +1,5 @@
 /* 오프라인 캐시: 앱 파일을 미리 저장. 온라인이면 항상 최신 파일(network-first), 오프라인이면 캐시 */
-const VERSION = 'holdem-v5';
+const VERSION = 'holdem-v6';
 const FILES = [
   './', 'index.html', 'work.html', 'tools.html', 'online.html', 'profile.html', 'manifest.webmanifest',
   'css/style.css', 'css/tools.css', 'css/online.css', 'css/profile.css', 'css/work-skin.css',

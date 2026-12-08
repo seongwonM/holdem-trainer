@@ -21,6 +21,8 @@
   let ws = null, base = serverBase(), retry = 0, pingT = null;
   let code = null, tokenKey = null, me = null, st = null, joined = false;
   let raiseVal = 0, deadline = null, nextAt = null, tick = null, unreadChat = 0, lastTurnHand = null;
+  let bankroll = null, bonusOk = false, spectator = false, pendingJoin = null, roomPw = '';
+  let soundOn = localStorage.getItem('holdemOnline.sound') !== '0', blinkT = null, audioCtx = null;
 
   function setConn(text, cls) { $('conn').textContent = text; $('conn').className = 'conn ' + (cls || ''); }
   function lobbyErr(t) { $('lobbyErr').textContent = t || ''; }
@@ -33,7 +35,7 @@
       retry = 0;
       setConn('● 연결됨', 'good');
       lobbyErr('');
-      if (code) send({ t: 'join', code, token: sessionStorage.getItem(tokenKey) || undefined, name: $('inName').value.trim(), auth: authToken() });
+      if (code) send({ t: 'join', code, token: spectator ? undefined : sessionStorage.getItem(tokenKey) || undefined, name: $('inName').value.trim(), auth: authToken(), spectate: spectator || undefined, password: roomPw || undefined });
       else {
         const room = new URLSearchParams(location.search).get('room');
         if (room) $('inCode').value = room.toUpperCase();
@@ -56,9 +58,13 @@
   function onMsg(m) {
     switch (m.t) {
       case 'welcome':
-        code = m.code; me = m.you; joined = true;
+        code = m.code; me = m.you; joined = true; spectator = !!m.spectator;
+        if (pendingJoin && pendingJoin.password) roomPw = pendingJoin.password;
+        pendingJoin = null;
         tokenKey = 'holdemOnline.token.' + code;
-        sessionStorage.setItem(tokenKey, m.token);
+        if (!spectator) sessionStorage.setItem(tokenKey, m.token);
+        document.body.classList.toggle('spectating', spectator);
+        $('btnSit').classList.toggle('hidden', !spectator);
         try { history.replaceState(null, '', location.pathname + '?room=' + code); } catch (e) { /* 무시 */ }
         $('log').innerHTML = '';
         $('chatList').innerHTML = '';
@@ -68,9 +74,15 @@
         break;
       case 'state': st = m; me = m.you; onState(); break;
       case 'log': logLine(m.line); break;
+      case 'bank': bankroll = m.bankroll; if (m.bonus != null) bonusOk = m.bonus; renderAccount(); if (st) renderTop(); break;
+      case 'settle': showSettle(m.rows, m.reason); break;
       case 'chat': chatLine(m.from, m.text); break;
       case 'error':
         if (m.authExpired) { Net.setAuth(null); account = null; renderAccount(); }
+        if (m.needPassword && pendingJoin) {
+          const pw = prompt('이 방은 비밀번호가 걸려 있어요. 비밀번호:');
+          if (pw) { pendingJoin.password = pw; send(pendingJoin); return; }
+        }
         if (!joined || m.fatal) {
           lobbyErr(m.message);
           if (m.fatal) { code = null; joined = false; showLobby(); }
@@ -131,7 +143,7 @@
     $('roomPanel').classList.toggle('hidden', !!started);
     $('tableWrap').classList.toggle('hidden', !started);
     $('sheetView').classList.toggle('hidden', !started);
-    $('actionBar').classList.toggle('hidden', !started);
+    $('actionBar').classList.toggle('hidden', !started || spectator);
     if (!started) renderRoom();
     else {
       const v = view();
@@ -142,6 +154,7 @@
         else raiseVal = v.currentBet === 0 ? Math.round(v.pot * 0.66) : v.currentBet * 3;
         raiseVal = Math.max(L.minTo, Math.min(L.maxTo, raiseVal));
         if (navigator.vibrate && !WS) try { navigator.vibrate(80); } catch (e) { /* 무시 */ }
+        alertTurn();
       }
       renderTable();
       renderActionBar();
@@ -151,12 +164,57 @@
     if (WS) for (const id of ['peopleList', 'lobbySeats']) $(id).innerHTML = W($(id).innerHTML);
     clearInterval(tick);
     if (deadline || nextAt) tick = setInterval(() => { renderStatus(); renderTimerBar(); }, 250);
-    document.title = WS ? (myTurn() ? '* ' : '') + 'Q4_실적취합_v3 - 스프레드시트' : myTurn() ? '▶ 내 차례 — 홀덤' : '홀덤 트레이너 · 친구와 플레이';
+    if (!blinkT) document.title = WS ? (myTurn() ? '* ' : '') + 'Q4_실적취합_v3 - 스프레드시트' : myTurn() ? '▶ 내 차례 — 홀덤' : '홀덤 트레이너 · 친구와 플레이';
+    if (!myTurn()) stopBlink();
   }
+
+  /* ───────── 내 차례 알림: 소리 + (다른 탭 보는 중이면) 탭 제목 깜빡임 ───────── */
+  function beep() {
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = 880;
+      g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.12, audioCtx.currentTime + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.25);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + 0.26);
+    } catch (e) { /* 소리 못 냄 */ }
+  }
+  function stopBlink() { if (blinkT) { clearInterval(blinkT); blinkT = null; } }
+  function alertTurn() {
+    if (soundOn && !WS) beep();
+    if (document.hidden && !blinkT) {
+      let on = false;
+      const a = WS ? '* Q4_실적취합_v3 - 스프레드시트' : '▶ 내 차례!', b = WS ? 'Q4_실적취합_v3 - 스프레드시트' : '홀덤 트레이너';
+      blinkT = setInterval(() => { document.title = (on = !on) ? a : b; if (!document.hidden || !myTurn()) { stopBlink(); if (st) onState(); } }, 900);
+    }
+  }
+  const renderSound = () => { $('btnSound').textContent = soundOn ? '🔔' : '🔕'; $('btnSound').title = soundOn ? '내 차례 알림 소리 켜짐' : '알림 소리 꺼짐'; };
+  $('btnSound').onclick = () => { soundOn = !soundOn; localStorage.setItem('holdemOnline.sound', soundOn ? '1' : '0'); renderSound(); if (soundOn) beep(); };
+  renderSound();
+  if (WS) $('btnSound').classList.add('hidden');
+
+  /* ───────── 정산표 ───────── */
+  function ledgerHTML(rows) {
+    if (!rows || !rows.length) return '';
+    const sorted = rows.slice().sort((x, y) => (x.place && y.place ? x.place - y.place : y.net - x.net));
+    return `<table class="ledger"><tr><th>이름</th><th>바이인</th><th>현재</th><th>손익</th></tr>${sorted.map((r) => `<tr class="${r.pid === me ? 'me' : ''}">
+      <td>${r.place ? r.place + '위 ' : ''}${esc(r.name)}${r.member ? ' <span class="member">✓</span>' : r.bot ? ' <span class="muted small">봇</span>' : ''}</td>
+      <td>${fmt(r.invested)}</td><td>${fmt(r.stack)}</td><td class="${r.net > 0 ? 'pos-net' : r.net < 0 ? 'neg-net' : ''}">${r.net > 0 ? '+' : ''}${fmt(r.net)}</td></tr>`).join('')}</table>`;
+  }
+  function showSettle(rows, reason) {
+    $('settleTitle').textContent = W('정산표 — ' + (reason || '게임 종료'));
+    const mine = rows.find((r) => r.pid === me);
+    $('settleBody').innerHTML = W(ledgerHTML(rows)) + (mine && mine.member ? `<p class="small">${W(`남은 칩 ${fmt(mine.stack)}이 보유 금액으로 돌아갔어요.`)}</p>` : '');
+    if (!$('settleDlg').open) $('settleDlg').showModal();
+  }
+  $('settleClose').onclick = () => $('settleDlg').close();
 
   function renderTop() {
     const v = view();
-    $('topInfo').innerHTML = W((WS ? '문서' : '방') + ` <b>${esc(st.code)}</b>` + (v && v.handNo ? ` · 핸드 <b>#${v.handNo}</b> · 블라인드 <b>${fmt(v.sb)}/${fmt(v.bb)}</b>${v.ante ? ` · 앤티 ${fmt(v.ante)}` : ''}` : ' · 대기 중'));
+    $('topInfo').innerHTML = W((WS ? '문서' : '방') + ` <b>${esc(st.code)}</b>${st.locked ? ' 🔒' : ''}` + (v && v.handNo ? ` · 핸드 <b>#${v.handNo}</b> · 블라인드 <b>${fmt(v.sb)}/${fmt(v.bb)}</b>${v.ante ? ` · 앤티 ${fmt(v.ante)}` : ''}` : ' · 대기 중')
+      + (account && bankroll != null && !spectator ? ` · 보유 <b>${fmt(bankroll)}</b>` : '') + (spectator ? ' · <b>관전 중</b>' : '') + (st.spectators ? ` · 관전 ${st.spectators}명` : ''));
   }
 
   function profBadge(s) {
@@ -197,6 +255,7 @@
         <span class="muted small">${p && !p.out ? fmt(p.stack) + ' · ' : ''}${seatState(s)}</span>
         ${isHost() && i !== me ? `<button class="small-btn" data-kick="${i}">내보내기</button>` : ''}</div>`;
     }).join('');
+    $('ledgerBox').innerHTML = st.ledger ? `<h4 class="ledger-h">정산표</h4>${ledgerHTML(st.ledger)}` : '';
   }
 
   function cardHTML(c, extra) {
@@ -311,6 +370,8 @@
     $('btnRebuy').textContent = `리바이 (+${fmt(st.settings.stack)})`;
     $('btnBack').classList.toggle('hidden', !away);
     $('btnAway').classList.toggle('hidden', !!away || needRebuy || !p || p.out);
+    $('btnShow').classList.toggle('hidden', !(v.handOver && p && p.inHand && !p.shown && p.cards.length === 2 && p.cards[0] != null));
+    if (needRebuy) $('btnRebuy').textContent = W(account ? `바이인 (보유 금액에서 ${fmt(st.settings.stack)})` : `리바이 (+${fmt(st.settings.stack)})`);
     renderStatus();
     for (const id of ['btnFold', 'btnCall', 'btnRaise', 'btnAllin']) { $(id).disabled = !mine; $(id).classList.remove('suggest'); }
     if (!mine) { $('presets').innerHTML = ''; $('raiseSlider').disabled = $('raiseInput').disabled = true; return; }
@@ -375,6 +436,7 @@
   $('btnRebuy').onclick = () => send({ t: 'rebuy' });
   $('btnBack').onclick = () => send({ t: 'back' });
   $('btnAway').onclick = () => send({ t: 'away' });
+  $('btnShow').onclick = () => { send({ t: 'show' }); $('btnShow').classList.add('hidden'); };
   document.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     if (!myTurn()) return;
@@ -393,17 +455,34 @@
     localStorage.setItem(NAME_KEY, n);
     return n;
   };
-  $('btnCreate').onclick = () => { const n = nameOk(); if (n) send({ t: 'create', name: n, auth: authToken() }); };
+  $('btnCreate').onclick = () => { const n = nameOk(); if (n) { roomPw = ''; send({ t: 'create', name: n, auth: authToken() }); } };
   const join = () => {
     const n = nameOk();
     const c = $('inCode').value.trim().toUpperCase();
     if (!n) return;
     if (c.length !== 5) { lobbyErr('코드 5자리를 입력하세요'); return; }
     code = c; tokenKey = 'holdemOnline.token.' + c;
-    send({ t: 'join', code: c, name: n, token: sessionStorage.getItem(tokenKey) || undefined, auth: authToken() });
+    pendingJoin = { t: 'join', code: c, name: n, token: sessionStorage.getItem(tokenKey) || undefined, auth: authToken() };
+    send(pendingJoin);
     code = null; // welcome 받을 때 확정
   };
   $('btnJoin').onclick = join;
+  // 관전: 자리 없이 구경 (이름 없어도 됨)
+  $('btnWatch').onclick = () => {
+    const c = $('inCode').value.trim().toUpperCase();
+    if (c.length !== 5) { lobbyErr('코드 5자리를 입력하세요'); return; }
+    pendingJoin = { t: 'join', code: c, name: account ? account.username : $('inName').value.trim(), spectate: true };
+    send(pendingJoin);
+  };
+  $('btnSit').onclick = () => {
+    const n = nameOk();
+    if (!n || !code) return;
+    pendingJoin = { t: 'join', code, name: n, auth: authToken(), password: roomPw || undefined };
+    send(pendingJoin);
+  };
+  const setPw = (id) => { send({ t: 'password', password: $(id).value.trim() }); };
+  $('btnRoomPw').onclick = () => setPw('inRoomPw');
+  $('btnRoomPw2').onclick = () => setPw('inRoomPw2');
   $('inCode').onkeydown = (e) => { if (e.key === 'Enter') join(); };
   $('btnLeave').onclick = () => {
     if (!confirm('방에서 나갈까요?')) return;
@@ -492,12 +571,22 @@
     $('btnAuth').textContent = acctMode === 'signup' ? '가입하고 로그인' : '로그인';
     $('inPw').autocomplete = acctMode === 'signup' ? 'new-password' : 'current-password';
     $('profileLink').classList.toggle('hidden', !account);
+    $('acctBank').textContent = bankroll != null ? fmt(bankroll) : '-';
+    $('btnBonus').classList.toggle('hidden', !account || !bonusOk);
   }
+  $('btnBonus').onclick = async () => {
+    try { const d = await Net.api('POST', '/api/bonus'); bankroll = d.bankroll; bonusOk = false; renderAccount(); if (st) renderTop(); }
+    catch (e) { lobbyErr(e.message); bonusOk = false; renderAccount(); }
+  };
   async function initAccount() {
     const a = Net.getAuth();
     account = a ? a.user : null;
     renderAccount();
-    if (a && serverBase()) { account = await Net.me(); renderAccount(); }
+    if (a && serverBase()) {
+      account = await Net.me();
+      if (account && account.bank) { bankroll = account.bank.bankroll; bonusOk = account.bank.bonus; }
+      renderAccount();
+    }
   }
   $('acctTabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { acctMode = b.dataset.m; lobbyErr(''); renderAccount(); (acctMode === 'guest' ? $('inName') : $('inUser')).focus(); } };
   async function doAuth() {

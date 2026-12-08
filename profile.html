@@ -35,7 +35,20 @@
       <p class="err" id="loginErr"></p>
     </section>
 
+    <section class="pf-card hidden" id="sharedBox">
+      <h2 id="sharedTitle">공유된 핸드</h2>
+      <p class="muted" id="sharedInfo"></p>
+      <button id="btnSharedOpen" class="primary">리플레이 보기</button>
+    </section>
+
     <div id="content" class="hidden">
+      <section class="pf-card">
+        <h2>보유 금액</h2>
+        <div class="bank-big"><b id="bankNow">-</b> <button id="btnBonus" class="hidden">일일 지원금 받기</button></div>
+        <p class="muted small">온라인 테이블에 앉을 때 시작 칩만큼 빠지고, 일어나거나 게임이 끝나면 남은 칩이 돌아와요. 하루 한 번 지원금을 받을 수 있어요.</p>
+        <details><summary>거래 내역</summary><table class="tbl" id="txTbl"></table></details>
+      </section>
+
       <section class="pf-card">
         <h2>요약</h2>
         <div class="tiles" id="tiles"></div>
@@ -52,9 +65,21 @@
           <table class="tbl" id="posTbl"></table>
         </div>
         <div class="pf-card">
-          <h2>랭킹 <span class="muted small">(20핸드 이상, 누적 BB)</span></h2>
+          <h2>랭킹</h2>
+          <div class="seg" id="lbTabs"><button data-k="rich" class="on">보유 금액</button><button data-k="bb">누적 BB (20핸드 이상)</button></div>
           <table class="tbl" id="lbTbl"></table>
         </div>
+      </section>
+
+      <section class="pf-card">
+        <h2>상대 전적 <span class="muted small">(같은 핸드에 있었던 회원별)</span></h2>
+        <table class="tbl" id="rivalTbl"></table>
+      </section>
+
+      <section class="pf-card">
+        <h2>리크 분석 <span class="muted small">(온라인에서 친 내 결정을 GTO 가이드와 비교)</span></h2>
+        <div class="row"><button id="btnLeak" class="primary">최근 100핸드 분석</button> <span class="muted small" id="leakProg"></span></div>
+        <div id="leakBox"></div>
       </section>
 
       <section class="pf-card">
@@ -95,11 +120,13 @@
     <div class="rp-pot" id="rpPot"></div>
     <div class="rp-seats" id="rpSeats"></div>
     <div class="rp-label" id="rpLabel"></div>
+    <div class="rp-review" id="rpReview"></div>
     <div class="rp-ctrl">
       <button id="rpFirst">⏮</button><button id="rpPrev">◀</button>
       <span id="rpPos"></span>
       <button id="rpNext">▶</button><button id="rpLast">⏭</button>
       <button id="rpCopy">텍스트 복사</button>
+      <button id="rpShare">공유 링크</button>
     </div>
   </dialog>
 
