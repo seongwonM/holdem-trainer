@@ -218,7 +218,11 @@ function cashOut(room, pid, reason) {
   const amt = p.stack + (g.handOver ? 0 : p.total);
   s.funded = false;
   if (!db) return;
-  db.credit(s.userId, amt, reason, room.code).then((bal) => bankMsg(room, pid, bal)).catch((e) => log('정산 실패', room.code, e.message));
+  // 자리가 곧 비워지거나(나가기·강퇴) 연결이 이미 끊겼을 수 있으니, 보낼 곳을 미리 잡아 둠
+  const w = s.ws || s.exitWs;
+  db.credit(s.userId, amt, reason, room.code)
+    .then((bal) => { if (bal != null) send(w, { t: 'bank', bankroll: bal }); })
+    .catch((e) => log('정산 실패', room.code, e.message));
 }
 function settleAll(room, reason) {
   const rows = ledger(room);
@@ -471,7 +475,7 @@ function handle(ws, msg) {
     const s = room.seats[pid];
     detach(ws);
     if (s.ws && s.ws !== ws) { send(s.ws, { t: 'kicked', message: '다른 곳에서 같은 자리로 접속했습니다' }); s.ws.room = null; }
-    s.ws = ws; s.left = false;
+    s.ws = ws; s.left = false; s.exitWs = null;
     ws.room = room;
     send(ws, { t: 'welcome', code: room.code, token: s.token, you: pid });
     if (s.userId && db) db.bank(s.userId).then((b) => b && send(ws, Object.assign({ t: 'bank' }, b))).catch(() => {});
@@ -560,6 +564,7 @@ function handle(ws, msg) {
     case 'leave': {
       const g = room.game;
       const inHand = g && !g.handOver && g.players[me].inHand && !g.players[me].folded;
+      seat.exitWs = ws; // 로비로 돌아간 뒤에도 정산된 보유 금액을 받도록
       seat.ws = null; ws.room = null;
       if (inHand) { seat.left = true; addLog(room, `${seat.name} 나가는 중 (이번 핸드 자동 폴드)`, 'log-note'); if (g.toAct === me) advance(room); else broadcast(room); }
       else { freeSeat(room, me); broadcast(room); }

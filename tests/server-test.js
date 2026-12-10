@@ -297,6 +297,25 @@ function client(port, name) {
     x.send({ t: 'stop' });
     await sleep(100);
     ok(x.bank === bx + sx, '중복 정산 없음');
+    // 나가기 → 남은 칩이 보유 금액으로 돌아가고, 로비에 있는 본인에게도 새 금액이 전달됨
+    x.send({ t: 'start' });
+    await sleep(400);
+    for (let i = 0; i < 200 && !(rm.game && rm.game.handOver); i++) {
+      await sleep(15);
+      for (const cl of [x, y]) {
+        const s = cl.state;
+        if (!s || !s.view || !s.view.legal || rm.game.toAct !== s.you) continue;
+        cl.send({ t: 'act', type: 'fold' });
+        cl.state = Object.assign({}, s, { view: Object.assign({}, s.view, { legal: null }) });
+      }
+    }
+    const yb = y.bank, ys = rm.game.players[y.welcome.you].stack;
+    y.send({ t: 'leave' });
+    await sleep(300);
+    const yDb = (await api('GET', '/api/bank', null, tC)).body.bankroll;
+    ok(yDb === yb + ys && y.bank === yDb, `나가기 후 보유 금액 반환 · 화면 갱신 (${yb} + ${ys} → ${y.bank}, DB ${yDb})`);
+    x.send({ t: 'stop' });
+    await sleep(100);
     x.ws.close(); y.ws.close(); s1.ws.close();
     await sleep(50);
   }
